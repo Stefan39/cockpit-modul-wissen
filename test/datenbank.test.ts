@@ -91,9 +91,9 @@ describe.skipIf(!testDatenbankUrl)('Modul „Wissen“ (echte Datenbank)', () =>
       const gebucht = await pool.query<{ version: number; herkunft: string }>('SELECT version, herkunft FROM wissen._migration ORDER BY version');
       expect(gebucht.rows).toEqual([
         { version: 1, herkunft: 'test:wissen/0001_idee.sql' },
-        { version: 2, herkunft: 'test:wissen/0002_konflikt.sql' },
+        { version: 2, herkunft: 'test:wissen/0002_abgleich.sql' },
       ]);
-      for (const datei of ['sql/wissen/0001_idee.sql', 'sql/wissen/0002_konflikt.sql']) {
+      for (const datei of ['sql/wissen/0001_idee.sql', 'sql/wissen/0002_abgleich.sql']) {
         const client = await pool.connect();
         try {
           await expect(client.query(readFileSync(datei, 'utf8'))).rejects.toThrow(/schon eingespielt/);
@@ -256,7 +256,7 @@ describe.skipIf(!testDatenbankUrl)('Modul „Wissen“ (echte Datenbank)', () =>
       await expect(idee(pool, 'Mit Leerzeichen')).rejects.toThrow(/idee_id_form/);
       await expect(idee(pool, 'a-status', { status: 'open' })).rejects.toThrow(/idee_status_bekannt/);
       await idee(pool, 'a-doppelt');
-      await expect(pool.query("INSERT INTO wissen.idee (id, pfad, titel, status) VALUES ('b-doppelt', 'ideen/a-doppelt.md', 'x', 'offen')")).rejects.toThrow(/idee_pfad_key/);
+      await expect(pool.query("INSERT INTO wissen.idee (id, pfad, titel, status) VALUES ('b-doppelt', 'ideen/a-doppelt.md', 'x', 'offen')")).rejects.toThrow(/idee_pfad_lebend/);
       await expect(pool.query("INSERT INTO wissen.idee (id, pfad, titel, status) VALUES ('c-pfad', '../geheim.md', 'x', 'offen')")).rejects.toThrow(/idee_pfad_form/);
     });
   });

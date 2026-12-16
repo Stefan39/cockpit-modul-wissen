@@ -43,7 +43,7 @@
  * @typedef {{ schluessel: string, betrifft?: string, daten: { titel: string, idee: string } }} EreignisRumpf
  * @typedef {{ idee: string, rumpf: EreignisRumpf }} Ereignis
  * @typedef {{ idee: string, pfad: string, grund: string }} Konflikt
- * @typedef {{ upserts: IdeeZeile[], commits: Commit[], quittungen: Quittung[], ereignisse: Ereignis[], konflikte: Konflikt[] }} Plan
+ * @typedef {{ upserts: IdeeZeile[], commits: Commit[], quittungen: Quittung[], ereignisse: Ereignis[], konflikte: Konflikt[], hinweise: string[] }} Plan
  * @typedef {{ idee: string, commit: Commit | null, upsert: IdeeZeile | null, quittung: Quittung | null, ereignisse: EreignisRumpf[] }} Schritt
  * @typedef {string | string[]} FrontmatterWert
  */
@@ -57,6 +57,7 @@ const KENNUNG = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const BEREICH = /^[a-z][a-z0-9_-]{0,39}$/;
 const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const MAX_TEXT = 10000;
+const MAX_PFAD = 300;
 /** Höchstzahl der Entscheidungen, die `GET /intern/vorgaenge/entscheidungen` liefert. */
 const MAX_ENTSCHEIDUNGEN = 500;
 
@@ -639,11 +640,24 @@ export function planen(eingabe) {
   const jetzt = eingabe.jetzt ?? new Date().toISOString();
   const ideen = eingabe.ideen ?? [];
   const erfassungen = [...(eingabe.erfassungen ?? [])].sort((a, b) => Number(a.id) - Number(b.id));
-  const dateien = (eingabe.repoDateien ?? []).filter((d) => PFAD.test(d.pfad)).sort((a, b) => (a.pfad < b.pfad ? -1 : a.pfad > b.pfad ? 1 : 0));
+  /** @type {string[]} */
+  const hinweise = [];
+  const dateien = (eingabe.repoDateien ?? [])
+    .filter((d) => {
+      if (!PFAD.test(d.pfad)) return false;
+      // Wie die CHECK-Regel `idee_pfad_form`: längere Pfade ließen sich nicht speichern.
+      if (d.pfad.length > MAX_PFAD) hinweise.push(`${d.pfad.slice(0, 60)}… übergangen: Pfad länger als ${String(MAX_PFAD)} Zeichen`);
+      return d.pfad.length <= MAX_PFAD;
+    })
+    .sort((a, b) => (a.pfad < b.pfad ? -1 : a.pfad > b.pfad ? 1 : 0));
 
   /** @type {Plan} */
-  const plan = { upserts: [], commits: [], quittungen: [], ereignisse: [], konflikte: [] };
-  const zeileNachPfad = new Map(ideen.map((z) => [z.pfad, z]));
+  const plan = { upserts: [], commits: [], quittungen: [], ereignisse: [], konflikte: [], hinweise };
+  // Nur lebende Zeilen halten ihren Pfad: eine neue Datei am Pfad einer gelöschten Idee ist eine neue Idee (ohne deren
+  // Entscheidungen). Wiederbelebt wird eine gelöschte Zeile nur über ihre `cockpit_id` (Schritt 1b).
+  const zeileNachPfad = new Map(ideen.filter((z) => z.geloescht_am === null).map((z) => [z.pfad, z]));
+  // Erster Lauf gegen ein bestehendes Repo: keine Meldung je Datei (Erfassungen melden weiter).
+  const ersterLauf = ideen.length === 0;
   const zeileNachId = new Map(ideen.map((z) => [z.id, z]));
   const entscheidungNachId = new Map();
   for (const e of eingabe.entscheidungen ?? []) {
@@ -782,14 +796,16 @@ export function planen(eingabe) {
       const marke = `${ausRepo.blob_sha ?? d.sha}|${aktion.marke}`.slice(0, 200);
       plan.konflikte.push({ idee: id, pfad: d.pfad, grund: `Datei im Repo geändert, Stand „${aktion.ziel}“ aus dem Cockpit (${aktion.marke}) noch nicht übernommen` });
       if (alt?.konflikt !== marke) {
-        plan.upserts.push({ ...(alt ?? { ...ausRepo, blob_sha: null }), konflikt: marke });
+        // Nie eine gelöschte Zeile durchreichen: dann die Zeile aus der Datei, ohne `blob_sha` (gilt weiter als geändert).
+        const basis = alt !== undefined && alt.geloescht_am === null ? alt : { ...ausRepo, blob_sha: null };
+        plan.upserts.push({ ...basis, konflikt: marke });
         plan.ereignisse.push({ idee: id, rumpf: { schluessel: `${MODUL}.konflikt`, daten: { titel: ereignisTitel(ausRepo.titel), idee: id } } });
       }
       continue;
     }
 
     if (alt === undefined || !zeileGleich(alt, ausRepo)) plan.upserts.push(ausRepo);
-    if (alt === undefined && ausRepo.status === 'offen' && !kontoNachPfad.has(d.pfad)) {
+    if (alt === undefined && !ersterLauf && ausRepo.status === 'offen' && !kontoNachPfad.has(d.pfad)) {
       plan.ereignisse.push({ idee: id, rumpf: { schluessel: `${MODUL}.idee-neu`, daten: { titel: ereignisTitel(ausRepo.titel), idee: id } } });
     }
   }

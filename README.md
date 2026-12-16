@@ -5,7 +5,14 @@ Git-Repo abgleichen. Eine Idee ist eine Datei `ideen/<slug>.md`; ein Agent gleic
 Cockpit zeigt die Ideen als Liste mit Detailseite, nimmt neue entgegen (Eingriff „Erfassen“) und hält Entscheidungen mit
 Begründung fest (Eingriff „Entscheiden“).
 
-Braucht Cockpit **2.1.0** oder neuer.
+## Voraussetzungen
+
+- Cockpit **2.1.0** oder neuer
+- n8n für den Agenten `wissen-sync` (Vorlage `vorlagen/wissen-sync.n8n.json`)
+- Forgejo oder Gitea **1.20** oder neuer (API `POST /repos/{owner}/{repo}/contents`) für das Ideen-Repo; GitHub wird nicht
+  unterstützt
+
+Einrichten: siehe [`docs/handbuch/betreuer/wissen.md`](docs/handbuch/betreuer/wissen.md).
 
 ## Inhalt
 

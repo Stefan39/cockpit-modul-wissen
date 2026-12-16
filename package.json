@@ -4,6 +4,14 @@
   "private": true,
   "description": "Offenes Cockpit-Modul „Wissen“: Ideen erfassen, entscheiden und mit einem Git-Repo abgleichen.",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Stefan39/cockpit-modul-wissen.git"
+  },
+  "homepage": "https://github.com/Stefan39/cockpit-modul-wissen#readme",
+  "bugs": {
+    "url": "https://github.com/Stefan39/cockpit-modul-wissen/issues"
+  },
   "type": "module",
   "engines": {
     "node": ">=24 <27"

@@ -103,7 +103,17 @@ describe.skipIf(!testDatenbankUrl)('SQL der Vorlage (echte Datenbank)', () => {
     const neu = erster.commits[0];
     if (neu === undefined) throw new Error('kein Commit');
     const zweiter = planen({ ...start, repoDateien: [repo, { pfad: neu.pfad, sha: neu.neuer_sha, inhalt: neu.inhalt }], ideen: zeilen, erfassungen: [] });
-    expect(zweiter).toEqual({ upserts: [], commits: [], quittungen: [], ereignisse: [], konflikte: [] });
+    expect(zweiter).toEqual({ upserts: [], commits: [], quittungen: [], ereignisse: [], konflikte: [], hinweise: [] });
+  });
+
+  it('eine gelöschte Zeile hält ihren Pfad nicht fest: neue Idee am selben Pfad lässt sich speichern', async () => {
+    await pool.query("INSERT INTO wissen.idee (id, pfad, titel, geloescht_am, geloescht_von) VALUES ('suche', 'ideen/suche.md', 'Alt', now(), 'wissen-sync')");
+    const inhalt = '---\ntitle: Neu\n---\n';
+    const plan = planen({ repoDateien: [{ pfad: 'ideen/suche.md', sha: blobSha(inhalt), inhalt }], ideen: await lesen(), jetzt: '2026-12-16T10:00:00.000Z' });
+    expect(plan.upserts.map((u) => u.id)).toEqual(['suche-2']);
+    await ausfuehren(plan);
+    expect((await lesen()).map((z) => [z.id, z.pfad, z.geloescht_am === null])).toEqual([['suche', 'ideen/suche.md', false], ['suche-2', 'ideen/suche.md', true]]);
+    await expect(pool.query("INSERT INTO wissen.idee (id, pfad, titel) VALUES ('dritte', 'ideen/suche.md', 'X')")).rejects.toThrow(/idee_pfad_lebend/);
   });
 
   it('ein unveränderter Upsert schreibt nichts und lässt aktualisiert_am stehen; null tut nichts', async () => {

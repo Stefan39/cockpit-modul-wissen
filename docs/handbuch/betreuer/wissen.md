@@ -7,7 +7,7 @@ Views ein und schreibt nie in `wissen.*`: das tut der Einrichter, die Daten schr
 
 | Teil | Datei | Wer schreibt |
 | --- | --- | --- |
-| Fachschema `wissen` (Tabelle `idee`, Buchführung `_migration`) | `sql/wissen/0001_idee.sql`, `0002_konflikt.sql` | der Agent `wissen-sync` |
+| Fachschema `wissen` (Tabelle `idee`, Buchführung `_migration`) | `sql/wissen/0001_idee.sql`, `0002_abgleich.sql` | der Agent `wissen-sync` |
 | Modul-View | `sql/cockpit/v_modul_wissen_idee.sql` | niemand (liest `wissen.idee` und `cockpit.entscheidung`) |
 | Widget-View | `sql/cockpit/v_modul_wissen_widget_offen.sql` | niemand |
 | Manifest | `cockpit-modul.yaml` | – |
@@ -42,17 +42,18 @@ Reihenfolge wie bei jedem Fachmodul: Fachmigrationen → Rechte → Views → Ma
 
 ### 1. Fachmigrationen
 
-Am besten mit `fach-migrieren.sh` aus agent-blueprints (Ordner `sql/wissen`): Nummernfolge, gebuchte Dateien überspringen,
-Herkunft setzen. Von Hand je Datei, die Herkunft über `PGOPTIONS`:
+In Nummernfolge, jede Datei genau einmal (eine schon gebuchte bricht mit „schon eingespielt“ ab); die Herkunft kommt über
+`PGOPTIONS` in die Buchführung `wissen._migration`. Ein eigenes Werkzeug, das gebuchte Dateien überspringt, tut dasselbe:
 
 ```bash
-for f in 0001_idee 0002_konflikt; do
+for f in 0001_idee 0002_abgleich; do
   docker compose exec -T -e PGOPTIONS="-c fach.herkunft=cockpit-modul-wissen@<commit>:wissen/$f.sql" <pg> \
     psql -U postgres -v ON_ERROR_STOP=1 -d <db> < sql/wissen/$f.sql
 done
 ```
 
-0002 legt die Spalte `konflikt` an: welchen Konflikt der Agent schon gemeldet hat (siehe „Abgleich“).
+0002 legt die Spalte `konflikt` an (welchen Konflikt der Agent schon gemeldet hat, siehe „Abgleich“) und macht den Pfad nur
+unter lebenden Ideen eindeutig: eine gelöschte Idee gibt ihren Pfad frei.
 
 ### 2. Rolle für den Agenten
 
@@ -116,7 +117,8 @@ Was wohin geht:
 | Im Cockpit / Repo | Der Agent tut |
 | --- | --- |
 | neue Erfassung | Datei `ideen/<slug des Titels>.md` mit `status: open`, `cockpit_id`, `cockpit_erfassung`; Zeile mit Ersteller (`von.id`); Quittung; Ereignis „Neue Idee“ |
-| neue Datei im Repo | Zeile; Ereignis „Neue Idee“, wenn ihr Status `open` ist (eine Datei mit `planned` oder `done` wartet auf nichts) |
+| neue Datei im Repo | Zeile; Ereignis „Neue Idee“, wenn ihr Status `open` ist (eine Datei mit `planned` oder `done` wartet auf nichts). **Erster Lauf** (`wissen.idee` ganz leer, etwa beim Anbinden eines bestehenden Repos): keine Ereignisse für Repo-Dateien, Erfassungen melden weiter |
+| neue Datei am Pfad einer gelöschten Idee | eine neue Idee mit eigener Kennung (`<slug>-2` …), ohne die Entscheidungen der alten. Nur mit der `cockpit_id` der alten Idee im Frontmatter wird die alte Zeile wiederbelebt |
 | Entscheidung im Cockpit | `status` und `updated` in der Datei, Eintrag im Abschnitt `## Verlauf` mit Zeitpunkt, Wert, Person und Begründung als Zitat; bei „Nicht ausgereift“ Ereignis an den Ersteller, wenn die Idee aus einer Erfassung stammt |
 | Entscheidung im Cockpit zurückgenommen | Eintrag `- <Zeitpunkt> · Entscheidung zurückgenommen`, dann die wieder geltende Entscheidung (Status wie sie) oder, wenn keine mehr gilt, Status `open` |
 | Statuswechsel oder Text im Repo | nur die Zeile in `wissen.idee`; das Cockpit selbst schreibt der Agent nie |
@@ -204,7 +206,8 @@ Forgejo ihn wegen des SHA ab — auch dann wird nichts überschrieben.
   Datei zurück; stabil ist sie über die Zeile. Höchstens 40 Zeichen, damit sie als
   Kennung in `daten` eines Ereignisses passt (`{"idee": "<id>"}`). Sie ist die Vorgangs-ID der Entscheidungen; eine geänderte
   `id` ist für das Cockpit eine andere Idee.
-- `pfad`: `ideen/<datei>.md`, eindeutig.
+- `pfad`: `ideen/<datei>.md`, höchstens 300 Zeichen (längere übergeht der Agent mit einem Hinweis im Plan), eindeutig unter
+  lebenden Ideen.
 - `bereich`: ein Schlüssel in Kleinbuchstaben. Das Formular bietet „Produkt“, „Betrieb“, „Vertrieb“, „Technik“, „Sonstiges“
   an und liefert genau dieses Wort; der Agent speichert es klein (`technik`). Die View zeigt die fünf bekannten Schlüssel
   deutsch, jeden anderen so, wie er ist.

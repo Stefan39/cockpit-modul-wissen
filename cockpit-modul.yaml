@@ -86,7 +86,7 @@ ansicht:
       - { name: bereich, label: "Bereich", typ: auswahl, werte: [Produkt, Betrieb, Vertrieb, Technik, Sonstiges] }
   entscheidung:
     titel: "Entscheidung"
-    hinweis: "„Planen“ nimmt die Idee auf. „Nicht ausgereift“ gibt sie dem Ersteller zur Überarbeitung im Repo zurück, danach wird erneut entschieden. „Verwerfen“ beendet sie. Begründungen stehen im Verlauf der Idee."
+    hinweis: "„Planen“ nimmt die Idee auf. „Nicht ausgereift“ gibt sie dem Ersteller zur Überarbeitung im Repo zurück, danach wird erneut entschieden. „Verwerfen“ beendet sie. Begründungen stehen im Verlauf. Ist die Idee im Repo erledigt, hat eine Entscheidung keine Wirkung."
     aufgabe: true
     recht: ideen_entscheiden
     optionen:

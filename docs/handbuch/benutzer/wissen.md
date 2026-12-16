@@ -36,8 +36,9 @@ nicht; Änderungen an einer Idee macht man im Repo.
 
 ## Über eine Idee entscheiden
 
-Mit dem Recht „Über Ideen entscheiden“ zeigt die Detailseite einer offenen oder nicht ausgereiften Idee die Karte
-**Entscheidung**:
+Mit dem Recht „Über Ideen entscheiden“ zeigt die Detailseite die Karte **Entscheidung**, solange im Cockpit noch keine
+Entscheidung gilt oder die geltende „Nicht ausgereift“ ist — unabhängig vom Status im Repo. Ist eine Idee im Repo schon
+erledigt, hat eine Entscheidung keine Wirkung: erledigt geht vor, die Datei wird nicht geändert.
 
 - **Planen**: die Idee wird aufgenommen.
 - **Nicht ausgereift – zur Überarbeitung**: die Idee geht an den Ersteller zurück. Eine **Begründung ist Pflicht**: sagen Sie,

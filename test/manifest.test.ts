@@ -52,6 +52,7 @@ describe('Manifest cockpit-modul.yaml', () => {
     expect(manifest.ansicht?.erfassen?.recht).toBe('ideen_erfassen');
     expect(manifest.ansicht?.entscheidung?.recht).toBe('ideen_entscheiden');
     expect(manifest.ansicht?.entscheidung?.aufgabe).toBe(true);
+    expect(manifest.ansicht?.entscheidung?.hinweis).toContain('erledigt');
     expect(manifest.widgets.map((widget) => [widget.kennung, widget.recht, widget.quelle.view])).toEqual([['offen', 'ideen_entscheiden', 'v_modul_wissen_widget_offen']]);
   });
 

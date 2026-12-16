@@ -244,7 +244,7 @@ describe('planen', () => {
   describe('neue Datei im Repo', () => {
     it('wird Upsert mit Kennung aus dem Pfad und meldet idee-neu, wenn sie offen ist', () => {
       const inhalt = ideeText({ title: 'Suche im Wissen', type: 'idea', status: 'open', area: 'Technik', summary: 'Kurz' }, 'Lang beschrieben.\n');
-      const plan = planen(eingabe({ repoDateien: [datei('ideen/Suche_im_Wissen.md', inhalt)] }));
+      const plan = planen(eingabe({ repoDateien: [datei('ideen/Suche_im_Wissen.md', inhalt)], ideen: [ALT_GELOESCHT] }));
       expect(plan.commits).toEqual([]);
       expect(plan.upserts).toEqual([
         {
@@ -273,6 +273,7 @@ describe('planen', () => {
           datei('ideen/x.md', ideeText({ cockpit_id: 'meine-idee', status: 'planned' })),
           datei('ideen/ohne-alles.md', 'Nur Text\n'),
         ],
+        ideen: [ALT_GELOESCHT],
       }));
       expect(plan.upserts.map((u) => [u.id, u.titel, u.status, u.beschreibung])).toEqual([
         ['ohne-alles', 'ohne-alles', 'offen', 'Nur Text'],
@@ -562,8 +563,8 @@ describe('planen', () => {
       nichtsZuTun(zweiter);
     });
 
-    it('wiederhergestellte Datei hebt die Löschmarke auf', () => {
-      const repo = datei('ideen/weg.md', ideeText({ title: 'Idee weg' }));
+    it('wiederhergestellte Datei mit cockpit_id hebt die Löschmarke auf', () => {
+      const repo = datei('ideen/weg.md', ideeText({ title: 'Idee weg', cockpit_id: 'weg' }));
       const plan = planen(eingabe({ repoDateien: [repo], ideen: [zeile('weg', 'ideen/weg.md', { geloescht: true })] }));
       expect(plan.upserts).toEqual([expect.objectContaining({ id: 'weg', geloescht_am: null, geloescht_von: null })]);
     });
@@ -705,6 +706,62 @@ describe('Fix-Runde 1', () => {
     expect(({} as Record<string, unknown>).boese).toBeUndefined();
   });
 });
+
+describe('Abschluss-Fixwelle', () => {
+  const geloescht = (id: string, pfad: string): IdeeZeile => zeile(id, pfad, { geloescht: true });
+  const lebend = zeile('andere', 'ideen/andere.md', { titel: 'Andere', blob_sha: blobSha(ideeText({ title: 'Andere', cockpit_id: 'andere' })) });
+  const andereDatei = datei('ideen/andere.md', ideeText({ title: 'Andere', cockpit_id: 'andere' }));
+
+  it('neue Datei am Pfad einer gelöschten Idee: neue Kennung, idee-neu, keine geerbte Entscheidung', () => {
+    const neu = datei('ideen/suche.md', ideeText({ title: 'Ganz neu', status: 'open' }));
+    const start = eingabe({
+      repoDateien: [andereDatei, neu],
+      ideen: [lebend, geloescht('suche', 'ideen/suche.md')],
+      entscheidungen: [entscheidung('suche', 'verworfen', 'Alt.')],
+    });
+    const { erster, zweiter } = zweimal(start);
+    expect(erster.commits).toEqual([]);
+    expect(erster.konflikte).toEqual([]);
+    expect(erster.upserts.filter((u) => u.pfad === 'ideen/suche.md')).toEqual([expect.objectContaining({ id: 'suche-2', status: 'offen', geloescht_am: null, titel: 'Ganz neu' })]);
+    expect(erster.upserts.some((u) => u.id === 'suche')).toBe(false);
+    expect(erster.ereignisse).toEqual([{ idee: 'suche-2', rumpf: { schluessel: 'wissen.idee-neu', daten: { titel: 'Ganz neu', idee: 'suche-2' } } }]);
+    nichtsZuTun(zweiter);
+  });
+
+  it('wiederhergestellte Datei mit ihrer cockpit_id belebt die gelöschte Zeile', () => {
+    const zurueck = datei('ideen/suche.md', ideeText({ title: 'Suche', status: 'open', cockpit_id: 'suche' }));
+    const { erster, zweiter } = zweimal(eingabe({ repoDateien: [andereDatei, zurueck], ideen: [lebend, geloescht('suche', 'ideen/suche.md')] }));
+    expect(erster.upserts).toEqual([expect.objectContaining({ id: 'suche', pfad: 'ideen/suche.md', geloescht_am: null, geloescht_von: null })]);
+    expect(erster.ereignisse).toEqual([]);
+    nichtsZuTun(zweiter);
+  });
+
+  it('Konflikt an einer belebten Zeile reicht nie die gelöschte Zeile durch', () => {
+    const zurueck = datei('ideen/suche.md', ideeText({ title: 'Suche', status: 'open', cockpit_id: 'suche' }, 'Text.\n\n## Verlauf\n\n- 2026-12-01T08:00:00.000Z · Entscheidung: geplant · X\n'));
+    const plan = planen(eingabe({ repoDateien: [andereDatei, zurueck], ideen: [lebend, geloescht('suche', 'ideen/suche.md')], entscheidungen: [entscheidung('suche', 'verworfen', 'x')] }));
+    expect(plan.konflikte).toHaveLength(1);
+    expect(plan.upserts).toEqual([expect.objectContaining({ id: 'suche', geloescht_am: null, geloescht_von: null, blob_sha: null })]);
+  });
+
+  it('erster Lauf (wissen.idee leer): keine idee-neu für Repo-Dateien, Erfassungen melden weiter', () => {
+    const plan = planen(eingabe({
+      repoDateien: [datei('ideen/a.md', ideeText({ title: 'A', status: 'open' })), datei('ideen/b.md', ideeText({ title: 'B', status: 'open' }))],
+      erfassungen: [erfassung('1', { titel: 'Neu' })],
+    }));
+    expect(plan.upserts).toHaveLength(3);
+    expect(plan.ereignisse.map((e) => e.idee)).toEqual(['neu']);
+  });
+
+  it('Pfade über 300 Zeichen: übergangen mit Hinweis, nichts geschrieben', () => {
+    const lang = `ideen/${'a'.repeat(300)}.md`;
+    const plan = planen(eingabe({ repoDateien: [datei(lang, ideeText({ title: 'Lang' }))] }));
+    nichtsZuTun(plan);
+    expect(plan.hinweise).toEqual([expect.stringContaining('300')]);
+  });
+});
+
+/** Eine längst gelöschte Zeile: `wissen.idee` ist nicht leer, also kein erster Lauf (der meldet keine Repo-Dateien). */
+const ALT_GELOESCHT = zeile('laengst-weg', 'ideen/laengst-weg.md', { geloescht: true });
 
 function zeile(id: string, pfad: string, extra: Partial<IdeeZeile> & { geloescht?: boolean } = {}): IdeeZeile {
   const { geloescht, ...rest } = extra;

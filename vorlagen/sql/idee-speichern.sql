@@ -1,0 +1,34 @@
+-- n8n-Knoten „Idee speichern“ (Vorlage wissen-sync): ein Upsert aus `planen` als JSON im ersten Parameter,
+-- Base64-kodiert (`upsertParameter`; so zerlegt n8n ihn nicht an Kommas), oder `null`: nichts zu tun.
+-- Schreibt nur, wenn sich etwas ändert (sonst bleibt `aktualisiert_am` stehen), und liefert immer genau eine Zeile, damit der
+-- Workflow mit Quittung und Ereignissen weiterläuft. Der Ersteller und der erste Löschzeitpunkt bleiben, wenn sie schon
+-- gesetzt sind. Nie DELETE.
+WITH eingabe AS (
+    SELECT j FROM (SELECT convert_from(decode($1, 'base64'), 'UTF8')::jsonb AS j) e WHERE jsonb_typeof(j) = 'object'
+), geschrieben AS (
+    INSERT INTO wissen.idee AS i
+           (id, pfad, titel, beschreibung, bereich, status, verlauf, erstellt_von_konto, blob_sha, konflikt, geloescht_am, geloescht_von)
+    SELECT j ->> 'id', j ->> 'pfad', j ->> 'titel', j ->> 'beschreibung', j ->> 'bereich', j ->> 'status', j ->> 'verlauf',
+           j ->> 'erstellt_von_konto', j ->> 'blob_sha', j ->> 'konflikt', (j ->> 'geloescht_am')::timestamptz, j ->> 'geloescht_von'
+      FROM eingabe
+    ON CONFLICT (id) DO UPDATE
+       SET pfad = EXCLUDED.pfad,
+           titel = EXCLUDED.titel,
+           beschreibung = EXCLUDED.beschreibung,
+           bereich = EXCLUDED.bereich,
+           status = EXCLUDED.status,
+           verlauf = EXCLUDED.verlauf,
+           erstellt_von_konto = coalesce(i.erstellt_von_konto, EXCLUDED.erstellt_von_konto),
+           blob_sha = EXCLUDED.blob_sha,
+           konflikt = EXCLUDED.konflikt,
+           geloescht_am = CASE WHEN EXCLUDED.geloescht_am IS NULL THEN NULL ELSE coalesce(i.geloescht_am, EXCLUDED.geloescht_am) END,
+           geloescht_von = CASE WHEN EXCLUDED.geloescht_am IS NULL THEN NULL ELSE coalesce(i.geloescht_von, EXCLUDED.geloescht_von) END,
+           aktualisiert_am = now()
+     WHERE (i.pfad, i.titel, i.beschreibung, i.bereich, i.status, i.verlauf, i.blob_sha, i.konflikt, i.geloescht_am IS NULL)
+           IS DISTINCT FROM
+           (EXCLUDED.pfad, EXCLUDED.titel, EXCLUDED.beschreibung, EXCLUDED.bereich, EXCLUDED.status, EXCLUDED.verlauf,
+            EXCLUDED.blob_sha, EXCLUDED.konflikt, EXCLUDED.geloescht_am IS NULL)
+        OR (i.erstellt_von_konto IS NULL AND EXCLUDED.erstellt_von_konto IS NOT NULL)
+    RETURNING i.id
+)
+SELECT count(*)::int AS geschrieben FROM geschrieben;

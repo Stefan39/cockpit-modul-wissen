@@ -1,0 +1,95 @@
+/**
+ * Das Manifest gegen den Validator des Kerns (ohne Datenbank): Schema, Kernversion, Rechte an den Eingriffen und die
+ * Werte, die View und Manifest gemeinsam kennen müssen.
+ */
+import { existsSync, readFileSync } from 'node:fs';
+import { satisfies } from 'semver';
+import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
+import { manifestAusText, type ModulManifest } from '@stefan39/cockpit/module/manifest/schema';
+import { MANIFEST_DATEI, VIEW_DATEIEN } from './hilfen.js';
+
+const TEXT = readFileSync(MANIFEST_DATEI, 'utf8');
+const KERN_VERSION = (JSON.parse(readFileSync('node_modules/@stefan39/cockpit/package.json', 'utf8')) as { version: string }).version;
+const PAKET = JSON.parse(readFileSync('package.json', 'utf8')) as { version: string; license: string };
+
+function geprueft(): ModulManifest {
+  const ergebnis = manifestAusText(TEXT);
+  if (!ergebnis.ok) {
+    throw new Error(ergebnis.grund);
+  }
+  return ergebnis.manifest;
+}
+
+describe('Manifest cockpit-modul.yaml', () => {
+  it('ist für den Validator des Kerns gültig', () => {
+    const ergebnis = manifestAusText(TEXT);
+    expect(ergebnis.ok ? 'gültig' : ergebnis.grund).toBe('gültig');
+  });
+
+  it('passt zur installierten Kernversion und zum Paket', () => {
+    const manifest = geprueft();
+    expect(satisfies(KERN_VERSION, manifest.kern)).toBe(true);
+    expect(manifest.kern).toBe('>=2.1.0');
+    expect(manifest.version).toBe(PAKET.version);
+    expect(manifest.lizenz).toBe(PAKET.license);
+  });
+
+  it('ist ein Fachmodul „wissen“ mit Liste+Detail, Erfassen und Entscheiden', () => {
+    const manifest = geprueft();
+    expect(manifest.kennung).toBe('wissen');
+    expect(manifest.art).toBe('fach');
+    const ansicht = manifest.ansicht;
+    expect(ansicht?.ansicht).toBe('liste-detail');
+    expect(ansicht?.eingriffe).toEqual(['erfassen', 'entscheiden']);
+    expect(ansicht?.fach).toEqual({ schema: 'wissen', mindestens: 2 });
+    expect(ansicht?.rollen).toEqual(['betriebs_admin', 'betrieb_mitarbeiter']);
+  });
+
+  it('bindet Erfassen und Entscheiden an die eigenen Rechte', () => {
+    const manifest = geprueft();
+    expect(manifest.rechte.map((recht) => recht.kennung)).toEqual(['ideen_erfassen', 'ideen_entscheiden']);
+    expect(manifest.ansicht?.erfassen?.recht).toBe('ideen_erfassen');
+    expect(manifest.ansicht?.entscheidung?.recht).toBe('ideen_entscheiden');
+    expect(manifest.ansicht?.entscheidung?.aufgabe).toBe(true);
+    expect(manifest.ansicht?.entscheidung?.hinweis).toContain('erledigt');
+    expect(manifest.widgets.map((widget) => [widget.kennung, widget.recht, widget.quelle.view])).toEqual([['offen', 'ideen_entscheiden', 'v_modul_wissen_widget_offen']]);
+  });
+
+  it('verlangt eine Begründung genau bei „nicht ausgereift“ und „verworfen“ (F3)', () => {
+    const optionen = geprueft().ansicht?.entscheidung?.optionen ?? [];
+    expect(optionen.map((option) => [option.wert, option.begruendung ?? null, option.wenn])).toEqual([
+      ['geplant', null, ['offen', 'nicht_ausgereift']],
+      ['nicht_ausgereift', 'pflicht', ['offen', 'nicht_ausgereift']],
+      ['verworfen', 'pflicht', ['offen', 'nicht_ausgereift']],
+    ]);
+  });
+
+  it('meldet die drei Ereignisarten mit ihrer Schwere', () => {
+    expect(geprueft().ereignisse.map((ereignis) => [ereignis.kennung, ereignis.schwere, ereignis.recht ?? null])).toEqual([
+      ['idee-neu', 'achtung', 'ideen_entscheiden'],
+      ['idee-zurueck', 'achtung', null],
+      ['konflikt', 'stoerung', null],
+    ]);
+  });
+
+  it('jede Auswahl im Formular ist in der View als Bereich abgebildet', () => {
+    const view = readFileSync(VIEW_DATEIEN[0], 'utf8');
+    const bereich = geprueft().ansicht?.erfassen?.felder.find((feld) => feld.name === 'bereich');
+    expect(bereich?.werte?.length).toBe(5);
+    for (const wert of bereich?.werte ?? []) {
+      expect(view).toContain(`WHEN '${wert.toLowerCase()}' THEN '${wert}'`);
+    }
+  });
+
+  it('die Views zu Ansicht und Widget liegen im Paket', () => {
+    const manifest = geprueft();
+    for (const view of [manifest.ansicht?.view, ...manifest.widgets.map((widget) => widget.quelle.view)]) {
+      expect(existsSync(`sql/cockpit/${String(view)}.sql`)).toBe(true);
+    }
+  });
+
+  it('erkennt ein Manifest am obersten Schlüssel (nicht als Block)', () => {
+    expect((parse(TEXT) as { manifest: unknown }).manifest).toBe(1);
+  });
+});

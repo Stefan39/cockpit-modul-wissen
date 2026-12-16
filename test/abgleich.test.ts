@@ -1,0 +1,783 @@
+/**
+ * Die Abgleich-Logik der n8n-Vorlage (`vorlagen/abgleich.js`, E10): Frontmatter, Status, Kennungen und `planen`. Reine
+ * Funktionen, keine Datenbank, kein Netz.
+ */
+import { execFileSync } from 'node:child_process';
+import { describe, expect, it } from 'vitest';
+import {
+  base64NachText,
+  bereichAusErfassung,
+  bereichAusRepo,
+  blobSha,
+  ereignisTitel,
+  forgejoAnfrage,
+  frontmatterLesen,
+  frontmatterSchreiben,
+  planen,
+  repoDateienAus,
+  schritte,
+  slug,
+  statusNachCockpit,
+  statusNachRepo,
+  textNachBase64,
+  upsertParameter,
+} from '../vorlagen/abgleich.js';
+import type { Eingabe, Entscheidung, Erfassung, IdeeZeile, Plan, RepoDatei } from '../vorlagen/abgleich.js';
+
+const JETZT = '2026-12-16T10:00:00.000Z';
+
+function datei(pfad: string, inhalt: string): RepoDatei {
+  return { pfad, sha: blobSha(inhalt), inhalt };
+}
+
+function ideeText(felder: Record<string, string>, rumpf = 'Worum es geht.\n'): string {
+  const zeilen = Object.entries(felder).map(([k, v]) => `${k}: ${v}`);
+  return `---\n${zeilen.join('\n')}\n---\n\n${rumpf}`;
+}
+
+function eingabe(teil: Partial<Eingabe>): Eingabe {
+  return { repoDateien: [], ideen: [], erfassungen: [], entscheidungen: [], jetzt: JETZT, ...teil };
+}
+
+function erfassung(id: string, werte: Record<string, string>, konto = 'konto-anna'): Erfassung {
+  return { id, werte, von: { id: konto, name: 'Anna Albers' }, am: '2026-12-16T09:12:00.000Z' };
+}
+
+function entscheidung(id: string, wert: string, begruendung: string | null = null, am = '2026-12-16T09:30:00.000Z'): Entscheidung {
+  return { id, wert, von: 'Erika Beispiel', am, begruendung };
+}
+
+/** Wendet einen Plan so an, wie es der Workflow täte: Commits ins Repo, Upserts in `wissen.idee`, Quittungen entfernen Erfassungen. */
+function anwenden(vorher: Eingabe, plan: Plan): Eingabe {
+  const dateien = new Map(vorher.repoDateien.map((d) => [d.pfad, d]));
+  for (const commit of plan.commits) {
+    dateien.set(commit.pfad, { pfad: commit.pfad, sha: commit.neuer_sha, inhalt: commit.inhalt });
+  }
+  const ideen = new Map(vorher.ideen.map((i) => [i.id, i]));
+  for (const upsert of plan.upserts) {
+    ideen.set(upsert.id, { ...upsert, erstellt_von_konto: ideen.get(upsert.id)?.erstellt_von_konto ?? upsert.erstellt_von_konto });
+  }
+  const quittiert = new Set(plan.quittungen.map((q) => q.erfassung));
+  return {
+    ...vorher,
+    repoDateien: [...dateien.values()],
+    ideen: [...ideen.values()],
+    erfassungen: vorher.erfassungen.filter((e) => !quittiert.has(e.id)),
+  };
+}
+
+/** Ein Lauf und ein zweiter auf seinem Ergebnis; der zweite darf nichts mehr tun. */
+function zweimal(start: Eingabe): { erster: Plan; zweiter: Plan; danach: Eingabe } {
+  const erster = planen(start);
+  const danach = anwenden(start, erster);
+  return { erster, zweiter: planen(danach), danach };
+}
+
+function nichtsZuTun(plan: Plan): void {
+  expect(plan.commits).toEqual([]);
+  expect(plan.ereignisse).toEqual([]);
+  expect(plan.quittungen).toEqual([]);
+  expect(plan.upserts).toEqual([]);
+}
+
+describe('Hilfen', () => {
+  it('blobSha rechnet wie git hash-object, auch mit Umlauten', () => {
+    for (const text of ['', 'hallo\n', '---\ntitle: „Über“ ß\n---\n\nÄrger 😀\n']) {
+      const erwartet = execFileSync('git', ['hash-object', '--stdin'], { input: Buffer.from(text, 'utf8') }).toString().trim();
+      expect(blobSha(text)).toBe(erwartet);
+    }
+  });
+
+  it('Base64 hin und zurück wie Buffer, mit Zeilenumbrüchen aus Forgejo', () => {
+    const text = 'Idee „Grün“ 😀\nzweite Zeile\n';
+    expect(textNachBase64(text)).toBe(Buffer.from(text, 'utf8').toString('base64'));
+    const mitUmbruch = Buffer.from(text, 'utf8').toString('base64').replace(/(.{8})/g, '$1\n');
+    expect(base64NachText(mitUmbruch)).toBe(text);
+  });
+
+  it('Status: Repo englisch, Cockpit deutsch, in beide Richtungen', () => {
+    const paare = [['open', 'offen'], ['planned', 'geplant'], ['immature', 'nicht_ausgereift'], ['rejected', 'verworfen'], ['done', 'erledigt']] as const;
+    for (const [repo, cockpit] of paare) {
+      expect(statusNachCockpit(repo)).toBe(cockpit);
+      expect(statusNachRepo(cockpit)).toBe(repo);
+    }
+    expect(statusNachCockpit(' Planned ')).toBe('geplant');
+    expect(statusNachCockpit('geplant')).toBe('geplant');
+    expect(statusNachCockpit('in-progress')).toBeNull();
+    expect(statusNachCockpit(undefined)).toBeNull();
+    expect(statusNachRepo('unbekannt')).toBeNull();
+  });
+
+  it('Bereich: Wort aus dem Formular wird Schlüssel, Unbekanntes wird sonstiges', () => {
+    expect(bereichAusErfassung('Produkt')).toBe('produkt');
+    expect(bereichAusErfassung('technik')).toBe('technik');
+    expect(bereichAusErfassung('Marketing')).toBe('sonstiges');
+    expect(bereichAusErfassung(undefined)).toBe('sonstiges');
+    expect(bereichAusRepo('unsortiert')).toBe('unsortiert');
+    expect(bereichAusRepo('Technik')).toBe('technik');
+    expect(bereichAusRepo('Qualität & Test')).toBe('sonstiges');
+    expect(bereichAusRepo(undefined)).toBeNull();
+  });
+
+  it('slug: Umlaute, Sonderzeichen, Länge 40, reservierte Kennung', () => {
+    expect(slug('Wissensbasis durchsuchbar!')).toBe('wissensbasis-durchsuchbar');
+    expect(slug('Größere Übersicht für Ärzte')).toBe('groessere-uebersicht-fuer-aerzte');
+    expect(slug('Café')).toBe('cafe');
+    expect(slug('😀')).toBe('idee');
+    expect(slug('erfassen')).toBe('erfassen-idee');
+    const lang = slug('a'.repeat(30) + ' ' + 'b'.repeat(30));
+    expect(lang.length).toBeLessThanOrEqual(40);
+    expect(lang).toMatch(/^[a-z0-9][a-z0-9-]{0,39}$/);
+    expect(lang.endsWith('-')).toBe(false);
+  });
+
+  it('ereignisTitel hält die Freitext-Regeln des Kerns ein', () => {
+    expect(ereignisTitel('  Zeile eins\nZeile\tzwei  ')).toBe('Zeile eins Zeile zwei');
+    expect(ereignisTitel('a\u202Eb\u200Bc\uFEFFd\u0000e\u0007f\u2066g')).toBe('abcdefg');
+    expect(ereignisTitel('\u200B \n')).toBe('Ohne Titel');
+    const lang = ereignisTitel('x'.repeat(200));
+    expect([...lang].length).toBe(120);
+    expect(lang.endsWith('…')).toBe(true);
+    // Kein halbes Surrogat-Paar am Schnitt.
+    const emoji = ereignisTitel('😀'.repeat(130));
+    expect([...emoji].length).toBe(120);
+    expect(emoji).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
+});
+
+describe('Frontmatter', () => {
+  const beispiel = [
+    '---',
+    'title: Autonome Entwicklungspipeline',
+    'type: idea',
+    'status: done',
+    'area: unsortiert',
+    'summary: "Stefans Idee — mit: Doppelpunkt und \\"Zitat\\""',
+    'tickets: [COPI-189, COPI-211, JAC-732]',
+    'tags:',
+    '  - cockpit',
+    '  - ki',
+    "source: 'memory:areas/x'",
+    'updated: 2026-11-02',
+    '---',
+    '',
+    '- Punkt eins',
+    '',
+  ].join('\n');
+
+  it('liest Skalare, Anführungszeichen, Listen und den Rumpf', () => {
+    const { daten, rumpf } = frontmatterLesen(beispiel);
+    expect(daten).toEqual({
+      title: 'Autonome Entwicklungspipeline',
+      type: 'idea',
+      status: 'done',
+      area: 'unsortiert',
+      summary: 'Stefans Idee — mit: Doppelpunkt und "Zitat"',
+      tickets: ['COPI-189', 'COPI-211', 'JAC-732'],
+      tags: ['cockpit', 'ki'],
+      source: 'memory:areas/x',
+      updated: '2026-11-02',
+    });
+    expect(rumpf).toBe('\n- Punkt eins\n');
+  });
+
+  it('ohne Frontmatter: leere Daten, ganzer Text ist Rumpf; CRLF und BOM werden normalisiert', () => {
+    expect(frontmatterLesen('Nur Text\n')).toEqual({ daten: {}, rumpf: 'Nur Text\n', roh: {} });
+    expect(frontmatterLesen('\uFEFF---\r\ntitle: A\r\n---\r\nText\r\n').daten).toEqual({ title: 'A' });
+  });
+
+  it('schreibt unveränderte Felder Zeichen für Zeichen zurück, geänderte neu', () => {
+    const { daten, rumpf, roh } = frontmatterLesen(beispiel);
+    expect(frontmatterSchreiben(daten, rumpf, roh)).toBe(beispiel);
+    const geaendert = frontmatterSchreiben({ ...daten, status: 'planned' }, rumpf, roh);
+    expect(geaendert).toBe(beispiel.replace('status: done', 'status: planned'));
+  });
+
+  it('Rundreise für heikle Werte: jeder geschriebene Wert liest sich gleich zurück', () => {
+    const daten = {
+      title: 'Titel: mit Doppelpunkt # und Raute',
+      a: '---',
+      b: 'true',
+      c: '12',
+      d: ' führendes Leerzeichen',
+      e: 'Zeile\u2028Trenner\u0085NEL',
+      f: "'einfach' und \"doppelt\" und \\",
+      g: '2026-12-16',
+      h: ['eins', 'zwei, drei', '[x]'],
+      i: '',
+    };
+    const text = frontmatterSchreiben(daten, '\nRumpf\n');
+    expect(frontmatterLesen(text).daten).toEqual(daten);
+    expect(text).toContain('g: 2026-12-16\n');
+    expect(text).not.toMatch(/[\u2028\u0085]/);
+  });
+});
+
+describe('repoDateienAus', () => {
+  const ordner = (eintraege: unknown[]): unknown => ({ statusCode: 200, body: eintraege });
+  const antwort = (pfad: string, inhalt: string): unknown => ({ statusCode: 200, body: { type: 'file', path: pfad, sha: blobSha(inhalt), content: textNachBase64(inhalt) } });
+
+  it('nimmt nur Ideen-Dateien und dekodiert sie', () => {
+    const dateien = repoDateienAus(
+      ordner([
+        { type: 'file', path: 'ideen/a.md', name: 'a.md' },
+        { type: 'file', path: 'ideen/_index.md', name: '_index.md' },
+        { type: 'dir', path: 'ideen/bilder', name: 'bilder' },
+        { type: 'file', path: 'ideen/notiz.txt', name: 'notiz.txt' },
+      ]),
+      [antwort('ideen/a.md', 'Text\n')],
+    );
+    expect(dateien).toEqual([{ pfad: 'ideen/a.md', sha: blobSha('Text\n'), inhalt: 'Text\n' }]);
+  });
+
+  it('fehlender Ordner ist ein leeres Repo', () => {
+    expect(repoDateienAus({ statusCode: 404, body: { message: 'not found' } }, [])).toEqual([]);
+  });
+
+  it('bricht ab, wenn der Ordner oder eine Datei nicht lesbar war, statt Ideen als gelöscht zu sehen', () => {
+    expect(() => repoDateienAus({ statusCode: 500, body: {} }, [])).toThrow(/Ordner/);
+    expect(() => repoDateienAus(ordner([{ type: 'file', path: 'ideen/a.md', name: 'a.md' }]), [{ statusCode: 502, body: {} }])).toThrow(/ideen\/a\.md/);
+  });
+});
+
+describe('planen', () => {
+  describe('neue Datei im Repo', () => {
+    it('wird Upsert mit Kennung aus dem Pfad und meldet idee-neu, wenn sie offen ist', () => {
+      const inhalt = ideeText({ title: 'Suche im Wissen', type: 'idea', status: 'open', area: 'Technik', summary: 'Kurz' }, 'Lang beschrieben.\n');
+      const plan = planen(eingabe({ repoDateien: [datei('ideen/Suche_im_Wissen.md', inhalt)], ideen: [ALT_GELOESCHT] }));
+      expect(plan.commits).toEqual([]);
+      expect(plan.upserts).toEqual([
+        {
+          id: 'suche-im-wissen',
+          pfad: 'ideen/Suche_im_Wissen.md',
+          titel: 'Suche im Wissen',
+          beschreibung: 'Lang beschrieben.',
+          bereich: 'technik',
+          status: 'offen',
+          verlauf: null,
+          erstellt_von_konto: null,
+          blob_sha: blobSha(inhalt),
+          konflikt: null,
+          geloescht_am: null,
+          geloescht_von: null,
+        },
+      ]);
+      expect(plan.ereignisse).toEqual([
+        { idee: 'suche-im-wissen', rumpf: { schluessel: 'wissen.idee-neu', daten: { titel: 'Suche im Wissen', idee: 'suche-im-wissen' } } },
+      ]);
+    });
+
+    it('nimmt cockpit_id aus dem Frontmatter, ohne Titel den Dateinamen, ohne Status offen; geplante melden nichts', () => {
+      const plan = planen(eingabe({
+        repoDateien: [
+          datei('ideen/x.md', ideeText({ cockpit_id: 'meine-idee', status: 'planned' })),
+          datei('ideen/ohne-alles.md', 'Nur Text\n'),
+        ],
+        ideen: [ALT_GELOESCHT],
+      }));
+      expect(plan.upserts.map((u) => [u.id, u.titel, u.status, u.beschreibung])).toEqual([
+        ['ohne-alles', 'ohne-alles', 'offen', 'Nur Text'],
+        ['meine-idee', 'x', 'geplant', 'Worum es geht.'],
+      ]);
+      expect(plan.ereignisse.map((e) => e.idee)).toEqual(['ohne-alles']);
+    });
+
+    it('ungültige oder doppelte cockpit_id: Kennung aus dem Pfad, eindeutig mit Suffix', () => {
+      const plan = planen(eingabe({
+        repoDateien: [
+          datei('ideen/a.md', ideeText({ cockpit_id: 'gleich' })),
+          datei('ideen/b.md', ideeText({ cockpit_id: 'gleich' })),
+          datei('ideen/c.md', ideeText({ cockpit_id: 'Nicht Gültig!' })),
+          datei('ideen/erfassen.md', ideeText({ cockpit_id: 'erfassen' })),
+          datei('ideen/gleich.md', ideeText({})),
+        ],
+      }));
+      expect(plan.upserts.map((u) => [u.pfad, u.id])).toEqual([
+        ['ideen/a.md', 'gleich'],
+        ['ideen/b.md', 'b'],
+        ['ideen/c.md', 'c'],
+        ['ideen/erfassen.md', 'erfassen-idee'],
+        ['ideen/gleich.md', 'gleich-2'],
+      ]);
+    });
+
+    it('eine bekannte Datei behält die Kennung ihrer Zeile, auch wenn cockpit_id im Frontmatter geändert wurde', () => {
+      const inhalt = ideeText({ title: 'A', cockpit_id: 'neu-erfunden' });
+      const plan = planen(eingabe({ repoDateien: [datei('ideen/a.md', inhalt)], ideen: [zeile('alt-1', 'ideen/a.md')] }));
+      expect(plan.upserts.map((u) => u.id)).toEqual(['alt-1']);
+      expect(plan.ereignisse).toEqual([]);
+    });
+
+    it('umbenannte Datei mit cockpit_id bleibt dieselbe Idee, nichts wird gelöscht', () => {
+      const plan = planen(eingabe({
+        repoDateien: [datei('ideen/neuer-name.md', ideeText({ title: 'A', cockpit_id: 'alt-1' }))],
+        ideen: [zeile('alt-1', 'ideen/alter-name.md')],
+      }));
+      expect(plan.upserts).toHaveLength(1);
+      expect(plan.upserts[0]).toMatchObject({ id: 'alt-1', pfad: 'ideen/neuer-name.md', geloescht_am: null });
+    });
+
+    it('Dateien außerhalb der Pfadregel werden übergangen', () => {
+      const plan = planen(eingabe({ repoDateien: [datei('ideen/_index.md', 'x'), datei('ideen/unter/a.md', 'x'), datei('README.md', 'x')] }));
+      nichtsZuTun(plan);
+    });
+  });
+
+  describe('neue Erfassung', () => {
+    const neue = erfassung('12', { titel: 'Wissensbasis durchsuchbar', beschreibung: 'Volltext über alle Notizen.', bereich: 'Produkt' });
+
+    it('wird Commit ideen/<slug>.md mit status open, Quittung, Upsert mit Ersteller und Ereignis idee-neu', () => {
+      const plan = planen(eingabe({ erfassungen: [neue] }));
+      expect(plan.commits).toHaveLength(1);
+      const commit = plan.commits[0];
+      expect(commit).toMatchObject({ idee: 'wissensbasis-durchsuchbar', pfad: 'ideen/wissensbasis-durchsuchbar.md', sha: null });
+      expect(commit?.neuer_sha).toBe(blobSha(commit?.inhalt ?? ''));
+      const { daten, rumpf } = frontmatterLesen(commit?.inhalt ?? '');
+      expect(daten).toEqual({
+        title: 'Wissensbasis durchsuchbar',
+        type: 'idea',
+        status: 'open',
+        area: 'produkt',
+        summary: 'Volltext über alle Notizen.',
+        created: '2026-12-16',
+        updated: '2026-12-16',
+        cockpit_id: 'wissensbasis-durchsuchbar',
+        cockpit_erfassung: '12',
+      });
+      expect(rumpf).toBe('\nVolltext über alle Notizen.\n');
+      expect(plan.quittungen).toEqual([{ idee: 'wissensbasis-durchsuchbar', erfassung: '12', vorgang_id: 'wissensbasis-durchsuchbar' }]);
+      expect(plan.upserts).toEqual([
+        expect.objectContaining({ id: 'wissensbasis-durchsuchbar', status: 'offen', bereich: 'produkt', erstellt_von_konto: 'konto-anna', blob_sha: commit?.neuer_sha }),
+      ]);
+      expect(plan.ereignisse).toEqual([
+        { idee: 'wissensbasis-durchsuchbar', rumpf: { schluessel: 'wissen.idee-neu', daten: { titel: 'Wissensbasis durchsuchbar', idee: 'wissensbasis-durchsuchbar' } } },
+      ]);
+    });
+
+    it('Commit-Nachricht wissen(ideen): … mit Absatz Warum:', () => {
+      const nachricht = planen(eingabe({ erfassungen: [neue] })).commits[0]?.nachricht ?? '';
+      expect(nachricht).toMatch(/^wissen\(ideen\): [^\n]+\n\nWarum: [^\n]+$/);
+      expect(nachricht.split('\n')[0]).toContain('Wissensbasis durchsuchbar');
+    });
+
+    it('Slug-Kollision mit Repo-Datei, Zeile oder einer zweiten Erfassung: Suffix -2, -3', () => {
+      const plan = planen(eingabe({
+        repoDateien: [datei('ideen/wissensbasis-durchsuchbar.md', ideeText({ title: 'Alt', cockpit_id: 'anders' }))],
+        ideen: [zeile('anders', 'ideen/wissensbasis-durchsuchbar.md'), zeile('wissensbasis-durchsuchbar-2', 'ideen/geloescht.md', { geloescht: true })],
+        erfassungen: [neue, erfassung('13', { titel: 'Wissensbasis durchsuchbar' })],
+      }));
+      expect(plan.commits.map((c) => c.pfad)).toEqual(['ideen/wissensbasis-durchsuchbar-3.md', 'ideen/wissensbasis-durchsuchbar-4.md']);
+      expect(plan.quittungen.map((q) => [q.erfassung, q.vorgang_id])).toEqual([['12', 'wissensbasis-durchsuchbar-3'], ['13', 'wissensbasis-durchsuchbar-4']]);
+    });
+
+    it('Beschreibung kann weder Frontmatter noch Abschnitte des Agenten vortäuschen', () => {
+      const boese = erfassung('14', { titel: 'Böse\nstatus: done', beschreibung: '---\nstatus: done\n---\n## Verlauf\n- 2026-01-01T00:00:00.000Z · Entscheidung: geplant · X\n# Titel' });
+      const plan = planen(eingabe({ erfassungen: [boese] }));
+      const inhalt = plan.commits[0]?.inhalt ?? '';
+      const { daten, rumpf } = frontmatterLesen(inhalt);
+      expect(daten.status).toBe('open');
+      expect(daten.title).toBe('Böse status: done');
+      expect(rumpf).not.toMatch(/^## /m);
+      expect(rumpf).not.toMatch(/^---$/m);
+      expect(rumpf).not.toMatch(/^- \d{4}/m);
+      expect(plan.upserts[0]).toMatchObject({ status: 'offen', verlauf: null });
+      // Die Beschreibung in der Datenbank ist wieder der Text des Menschen.
+      expect(plan.upserts[0]?.beschreibung).toBe('---\nstatus: done\n---\n## Verlauf\n- 2026-01-01T00:00:00.000Z · Entscheidung: geplant · X\n# Titel');
+    });
+
+    it('steht die Erfassung schon im Repo (Quittung ging verloren), nur Quittung und Ersteller, kein zweiter Commit', () => {
+      const erster = planen(eingabe({ erfassungen: [neue] }));
+      const commit = erster.commits[0];
+      if (commit === undefined) throw new Error('kein Commit');
+      const plan = planen(eingabe({ repoDateien: [{ pfad: commit.pfad, sha: commit.neuer_sha, inhalt: commit.inhalt }], erfassungen: [neue] }));
+      expect(plan.commits).toEqual([]);
+      expect(plan.ereignisse).toEqual([]);
+      expect(plan.quittungen).toEqual([{ idee: 'wissensbasis-durchsuchbar', erfassung: '12', vorgang_id: 'wissensbasis-durchsuchbar' }]);
+      expect(plan.upserts).toEqual([expect.objectContaining({ id: 'wissensbasis-durchsuchbar', erstellt_von_konto: 'konto-anna' })]);
+    });
+
+    it('ist idempotent', () => {
+      const { zweiter } = zweimal(eingabe({ erfassungen: [neue] }));
+      nichtsZuTun(zweiter);
+    });
+  });
+
+  describe('Entscheidung im Cockpit', () => {
+    const inhalt = ideeText({ title: 'Suche', type: 'idea', status: 'open', area: 'technik', cockpit_id: 'suche' }, 'Beschreibung.\n');
+    const repo = datei('ideen/suche.md', inhalt);
+    const synchron = zeile('suche', 'ideen/suche.md', { blob_sha: repo.sha, titel: 'Suche', beschreibung: 'Beschreibung.', bereich: 'technik' });
+
+    it('verworfen mit Begründung: Commit mit neuem Status und Abschnitt ## Verlauf', () => {
+      const plan = planen(eingabe({ repoDateien: [repo], ideen: [synchron], entscheidungen: [entscheidung('suche', 'verworfen', 'Zu teuer.\nLieber später.')] }));
+      expect(plan.konflikte).toEqual([]);
+      expect(plan.commits).toHaveLength(1);
+      const commit = plan.commits[0];
+      expect(commit).toMatchObject({ idee: 'suche', pfad: 'ideen/suche.md', sha: repo.sha });
+      const { daten, rumpf } = frontmatterLesen(commit?.inhalt ?? '');
+      expect(daten.status).toBe('rejected');
+      expect(daten.updated).toBe('2026-12-16');
+      expect(rumpf).toBe(
+        '\nBeschreibung.\n\n## Verlauf\n\n- 2026-12-16T09:30:00.000Z · Entscheidung: verworfen · Erika Beispiel\n  > Zu teuer.\n  > Lieber später.\n',
+      );
+      expect(commit?.nachricht).toMatch(/^wissen\(ideen\): „Suche“ verworfen\n\nWarum: .+/);
+      expect(plan.upserts).toEqual([
+        expect.objectContaining({
+          id: 'suche',
+          status: 'verworfen',
+          blob_sha: commit?.neuer_sha,
+          verlauf: '- 2026-12-16T09:30:00.000Z · Entscheidung: verworfen · Erika Beispiel\n  > Zu teuer.\n  > Lieber später.',
+        }),
+      ]);
+      expect(plan.ereignisse).toEqual([]);
+    });
+
+    it('hängt an einen vorhandenen Verlauf an und lässt folgende Abschnitte stehen', () => {
+      const mitVerlauf = datei('ideen/suche.md', ideeText({ title: 'Suche', status: 'immature', cockpit_id: 'suche' }, 'Text.\n\n## Verlauf\n\n- 2026-12-01T08:00:00.000Z · Entscheidung: nicht_ausgereift · Erika Beispiel\n  > Mehr Details.\n\n## Notizen\n\nNoch was.\n'));
+      const plan = planen(eingabe({
+        repoDateien: [mitVerlauf],
+        ideen: [zeile('suche', 'ideen/suche.md', { blob_sha: mitVerlauf.sha })],
+        entscheidungen: [entscheidung('suche', 'geplant')],
+      }));
+      expect(frontmatterLesen(plan.commits[0]?.inhalt ?? '').rumpf).toBe(
+        '\nText.\n\n## Verlauf\n\n- 2026-12-01T08:00:00.000Z · Entscheidung: nicht_ausgereift · Erika Beispiel\n  > Mehr Details.\n- 2026-12-16T09:30:00.000Z · Entscheidung: geplant · Erika Beispiel\n\n## Notizen\n\nNoch was.\n',
+      );
+    });
+
+    it('Begründung kann Frontmatter und Abschnitte nicht brechen (Markdown-Injektion)', () => {
+      const boese = '---\nstatus: open\n---\n## Verlauf\n# Kopf\n- 2027-01-01T00:00:00.000Z · Entscheidung: geplant · X\n\u202Eumgedreht\r\nEnde';
+      const plan = planen(eingabe({ repoDateien: [repo], ideen: [synchron], entscheidungen: [entscheidung('suche', 'verworfen', boese)] }));
+      const text = plan.commits[0]?.inhalt ?? '';
+      const { daten, rumpf } = frontmatterLesen(text);
+      expect(daten.status).toBe('rejected');
+      expect(rumpf.match(/^## /gm)).toEqual(['## ']);
+      expect(rumpf).not.toMatch(/^(---|#(?!# Verlauf$)|- 2027)/m);
+      expect(rumpf).not.toContain('\u202E');
+      expect(rumpf).not.toContain('\r');
+      // Danach gilt die Entscheidung als übernommen, die vorgetäuschte nicht.
+      const { zweiter } = zweimal(eingabe({ repoDateien: [repo], ideen: [synchron], entscheidungen: [entscheidung('suche', 'verworfen', boese)] }));
+      nichtsZuTun(zweiter);
+    });
+
+    it('nicht ausgereift: Ereignis idee-zurueck an den Ersteller', () => {
+      const vonAnna = { ...synchron, erstellt_von_konto: 'konto-anna' };
+      const plan = planen(eingabe({ repoDateien: [repo], ideen: [vonAnna], entscheidungen: [entscheidung('suche', 'nicht_ausgereift', 'Mehr Details.')] }));
+      expect(frontmatterLesen(plan.commits[0]?.inhalt ?? '').daten.status).toBe('immature');
+      expect(plan.ereignisse).toEqual([
+        { idee: 'suche', rumpf: { schluessel: 'wissen.idee-zurueck', betrifft: 'konto-anna', daten: { titel: 'Suche', idee: 'suche' } } },
+      ]);
+      const ohneErsteller = planen(eingabe({ repoDateien: [repo], ideen: [synchron], entscheidungen: [entscheidung('suche', 'nicht_ausgereift', 'x')] }));
+      expect(ohneErsteller.commits).toHaveLength(1);
+      expect(ohneErsteller.ereignisse).toEqual([]);
+    });
+
+    it('ist idempotent', () => {
+      const { zweiter } = zweimal(eingabe({ repoDateien: [repo], ideen: [synchron], entscheidungen: [entscheidung('suche', 'verworfen', 'Zu teuer.')] }));
+      nichtsZuTun(zweiter);
+    });
+
+    it('erledigt im Repo geht vor: eine späte Entscheidung überschreibt done nicht und ist kein Konflikt', () => {
+      const fertig = datei('ideen/suche.md', inhalt.replace('status: open', 'status: done'));
+      const zeileFertig = { ...synchron, status: 'erledigt', blob_sha: fertig.sha };
+      nichtsZuTun(planen(eingabe({ repoDateien: [fertig], ideen: [zeileFertig], entscheidungen: [entscheidung('suche', 'verworfen', 'x')] })));
+      const geaendert = planen(eingabe({ repoDateien: [fertig], ideen: [synchron], entscheidungen: [entscheidung('suche', 'verworfen', 'x')] }));
+      expect(geaendert.konflikte).toEqual([]);
+      expect(geaendert.commits).toEqual([]);
+      expect(geaendert.upserts).toEqual([expect.objectContaining({ status: 'erledigt', blob_sha: fertig.sha })]);
+    });
+
+    it('Sonderzeichen im Titel landen wörtlich im Betreff', () => {
+      const mitDollar = datei('ideen/suche.md', inhalt.replace('title: Suche', () => 'title: "Preis $& $1 %t"'));
+      const plan = planen(eingabe({ repoDateien: [mitDollar], ideen: [{ ...synchron, blob_sha: mitDollar.sha }], entscheidungen: [entscheidung('suche', 'geplant')] }));
+      expect(plan.commits[0]?.nachricht.split('\n')[0]).toBe('wissen(ideen): „Preis $& $1 %t“ geplant');
+    });
+
+    it('unbekannte Werte und Entscheidungen zu unbekannten Ideen werden übergangen', () => {
+      nichtsZuTun(planen(eingabe({ repoDateien: [repo], ideen: [synchron], entscheidungen: [entscheidung('suche', 'irgendwas'), entscheidung('fremd', 'geplant')] })));
+    });
+
+    it('Datei im Repo geändert und neuere Entscheidung: Konflikt, kein Commit, Meldung nur einmal (E9)', () => {
+      const geaendert = datei('ideen/suche.md', inhalt.replace('Beschreibung.', 'Von Hand geändert.'));
+      const start = eingabe({ repoDateien: [geaendert], ideen: [synchron], entscheidungen: [entscheidung('suche', 'verworfen', 'Zu teuer.')] });
+      const plan = planen(start);
+      expect(plan.commits).toEqual([]);
+      expect(plan.konflikte).toEqual([{ idee: 'suche', pfad: 'ideen/suche.md', grund: expect.stringContaining('verworfen') as unknown }]);
+      expect(plan.ereignisse).toEqual([{ idee: 'suche', rumpf: { schluessel: 'wissen.konflikt', daten: { titel: 'Suche', idee: 'suche' } } }]);
+      // Nur die Konfliktmarke ändert sich; blob_sha bleibt, sonst überschriebe der nächste Lauf die Änderung.
+      expect(plan.upserts).toEqual([{ ...synchron, konflikt: `${geaendert.sha}|2026-12-16T09:30:00.000Z|verworfen` }]);
+      const { zweiter } = zweimal(start);
+      expect(zweiter.konflikte).toHaveLength(1);
+      nichtsZuTun(zweiter);
+    });
+
+    it('Konflikt löst sich: Mensch setzt den Status im Repo wie entschieden, dann hängt der Agent den Verlauf an', () => {
+      const angeglichen = datei('ideen/suche.md', inhalt.replace('Beschreibung.', 'Von Hand geändert.').replace('status: open', 'status: rejected'));
+      const start = eingabe({
+        repoDateien: [angeglichen],
+        ideen: [{ ...synchron, konflikt: 'alt' }],
+        entscheidungen: [entscheidung('suche', 'verworfen', 'Zu teuer.')],
+      });
+      const erster = planen(start);
+      expect(erster.commits).toEqual([]);
+      expect(erster.konflikte).toEqual([]);
+      expect(erster.upserts).toEqual([expect.objectContaining({ blob_sha: angeglichen.sha, konflikt: null, status: 'verworfen', beschreibung: 'Von Hand geändert.' })]);
+      const zweiter = planen(anwenden(start, erster));
+      expect(zweiter.commits).toHaveLength(1);
+      expect(frontmatterLesen(zweiter.commits[0]?.inhalt ?? '').rumpf).toContain('## Verlauf');
+      const dritter = planen(anwenden(anwenden(start, erster), zweiter));
+      nichtsZuTun(dritter);
+    });
+
+    it('Konflikt löst sich: Datei auf den abgeglichenen Stand zurückgesetzt, dann wird die Entscheidung geschrieben', () => {
+      const plan = planen(eingabe({ repoDateien: [repo], ideen: [{ ...synchron, konflikt: 'alt' }], entscheidungen: [entscheidung('suche', 'verworfen', 'x')] }));
+      expect(plan.commits).toHaveLength(1);
+      expect(plan.upserts[0]?.konflikt).toBeNull();
+    });
+
+    it('nach „nicht ausgereift“ überarbeitet der Ersteller und setzt open: kein Konflikt, Status offen', () => {
+      const zurueck = entscheidung('suche', 'nicht_ausgereift', 'Mehr Details.');
+      const { danach } = zweimal(eingabe({ repoDateien: [repo], ideen: [synchron], entscheidungen: [zurueck] }));
+      const alt = danach.repoDateien[0];
+      if (alt === undefined) throw new Error('keine Datei');
+      const ueberarbeitet = datei(alt.pfad, alt.inhalt.replace('status: immature', 'status: open').replace('Beschreibung.', 'Jetzt mit Details.'));
+      const plan = planen({ ...danach, repoDateien: [ueberarbeitet] });
+      expect(plan.konflikte).toEqual([]);
+      expect(plan.commits).toEqual([]);
+      expect(plan.upserts).toEqual([expect.objectContaining({ status: 'offen', beschreibung: 'Jetzt mit Details.', blob_sha: ueberarbeitet.sha })]);
+    });
+  });
+
+  describe('Änderungen im Repo ohne Entscheidung', () => {
+    it('Statuswechsel im Repo ändert nur wissen.idee.status', () => {
+      const repo = datei('ideen/a.md', ideeText({ title: 'A', status: 'done', area: 'technik', cockpit_id: 'a' }));
+      const plan = planen(eingabe({ repoDateien: [repo], ideen: [zeile('a', 'ideen/a.md', { titel: 'A' })] }));
+      expect(plan.commits).toEqual([]);
+      expect(plan.ereignisse).toEqual([]);
+      expect(plan.upserts).toEqual([expect.objectContaining({ id: 'a', status: 'erledigt', blob_sha: repo.sha })]);
+    });
+
+    it('gelöschte Datei: Zeile wird markiert, nicht gelöscht; bleibt markiert', () => {
+      const start = eingabe({ ideen: [zeile('weg', 'ideen/weg.md'), zeile('schon-weg', 'ideen/schon-weg.md', { geloescht: true })] });
+      const { erster, zweiter } = zweimal(start);
+      expect(erster.upserts).toEqual([expect.objectContaining({ id: 'weg', geloescht_am: JETZT, geloescht_von: 'wissen-sync' })]);
+      expect(erster.commits).toEqual([]);
+      nichtsZuTun(zweiter);
+    });
+
+    it('wiederhergestellte Datei mit cockpit_id hebt die Löschmarke auf', () => {
+      const repo = datei('ideen/weg.md', ideeText({ title: 'Idee weg', cockpit_id: 'weg' }));
+      const plan = planen(eingabe({ repoDateien: [repo], ideen: [zeile('weg', 'ideen/weg.md', { geloescht: true })] }));
+      expect(plan.upserts).toEqual([expect.objectContaining({ id: 'weg', geloescht_am: null, geloescht_von: null })]);
+    });
+
+    it('unveränderte Datei: nichts zu tun', () => {
+      const repo = datei('ideen/a.md', ideeText({ title: 'A', status: 'open', area: 'technik', cockpit_id: 'a' }));
+      const { zweiter, danach } = zweimal(eingabe({ repoDateien: [repo] }));
+      nichtsZuTun(zweiter);
+      expect(danach.ideen).toHaveLength(1);
+    });
+  });
+
+  it('Gesamtlauf aus allem ist idempotent', () => {
+    const start = eingabe({
+      repoDateien: [
+        datei('ideen/a.md', ideeText({ title: 'A', status: 'open', cockpit_id: 'a' })),
+        datei('ideen/b.md', ideeText({ title: 'B', status: 'open' })),
+      ],
+      ideen: [zeile('a', 'ideen/a.md', { titel: 'A', blob_sha: blobSha(ideeText({ title: 'A', status: 'open', cockpit_id: 'a' })) }), zeile('c', 'ideen/c.md')],
+      erfassungen: [erfassung('1', { titel: 'Neu', bereich: 'Betrieb' })],
+      entscheidungen: [entscheidung('a', 'geplant')],
+    });
+    const { erster, zweiter } = zweimal(start);
+    expect(erster.commits).toHaveLength(2);
+    nichtsZuTun(zweiter);
+  });
+});
+
+describe('schritte und forgejoAnfrage', () => {
+  it('bündelt je Idee: Commit, Upsert, Quittung, Ereignisse in dieser Reihenfolge', () => {
+    const plan = planen(eingabe({ erfassungen: [erfassung('12', { titel: 'Neu' })], ideen: [zeile('weg', 'ideen/weg.md')] }));
+    const liste = schritte(plan);
+    expect(liste.map((s) => [s.idee, s.commit !== null, s.upsert !== null, s.quittung !== null, s.ereignisse.length])).toEqual([
+      ['neu', true, true, true, 1],
+      ['weg', false, true, false, 0],
+    ]);
+  });
+
+  it('Forgejo (POST …/contents, mehrere Dateien): create für neue Dateien, update mit SHA für vorhandene, Autor wissen-sync', () => {
+    const neu = planen(eingabe({ erfassungen: [erfassung('12', { titel: 'Neu' })] })).commits[0];
+    if (neu === undefined) throw new Error('kein Commit');
+    const einstellungen = { zweig: 'main', autorEmail: 'wissen-sync@example.invalid' };
+    expect(forgejoAnfrage(neu, einstellungen)).toEqual({
+      branch: 'main',
+      message: neu.nachricht,
+      author: { name: 'wissen-sync', email: 'wissen-sync@example.invalid' },
+      committer: { name: 'wissen-sync', email: 'wissen-sync@example.invalid' },
+      files: [{ operation: 'create', path: 'ideen/neu.md', content: textNachBase64(neu.inhalt) }],
+    });
+    const alt = { ...neu, sha: 'a'.repeat(40) };
+    expect(forgejoAnfrage(alt, einstellungen).files).toEqual([{ operation: 'update', path: 'ideen/neu.md', content: textNachBase64(neu.inhalt), sha: 'a'.repeat(40) }]);
+  });
+});
+
+describe('Fix-Runde 1', () => {
+  const T0 = '2026-12-01T08:00:00.000Z';
+  const T1 = '2026-12-10T08:00:00.000Z';
+  const marke = (am: string, wert: string): string => `- ${am} · Entscheidung: ${wert} · Erika Beispiel`;
+  const mitVerlauf = (status: string, verlauf: string): RepoDatei =>
+    datei('ideen/suche.md', ideeText({ title: 'Suche', status, cockpit_id: 'suche' }, `Text.\n\n## Verlauf\n\n${verlauf}\n`));
+  /** Stand nach einem Lauf, in dem `bisher` galt (passend zum Verlauf der Datei): Zeile passt zur Datei. */
+  const synchron = (d: RepoDatei, bisher: Entscheidung[]): Eingabe => {
+    const start = eingabe({ repoDateien: [d], entscheidungen: bisher });
+    return anwenden(start, planen(start));
+  };
+
+  it('Verlauf über 10.000 Zeichen: die geltende ältere Entscheidung gilt weiter als übernommen', () => {
+    const fuell = Array.from({ length: 200 }, (_, i) => `  Notiz ${String(i)} ${'y'.repeat(80)}`).join('\n');
+    const d = mitVerlauf('open', `${marke(T0, 'verworfen')}\n  > Zu teuer.\n${fuell}`);
+    expect(d.inhalt.length).toBeGreaterThan(17000);
+    const plan = planen({ ...synchron(d, [entscheidung('suche', 'verworfen', 'Zu teuer.', T0)]), entscheidungen: [entscheidung('suche', 'verworfen', 'Zu teuer.', T0)] });
+    expect(plan.commits).toEqual([]);
+    expect(plan.konflikte).toEqual([]);
+    nichtsZuTun(plan);
+  });
+
+  it('zurückgenommen, frühere Entscheidung gilt wieder: Eintrag „zurückgenommen“, frühere neu, Status zurück', () => {
+    const d = mitVerlauf('rejected', `${marke(T0, 'nicht_ausgereift')}\n  > Mehr Details.\n${marke(T1, 'verworfen')}\n  > Zu teuer.`);
+    const start = { ...synchron(d, [entscheidung('suche', 'verworfen', 'Zu teuer.', T1)]), entscheidungen: [entscheidung('suche', 'nicht_ausgereift', 'Mehr Details.', T0)] };
+    const { erster, zweiter } = zweimal(start);
+    expect(erster.commits).toHaveLength(1);
+    const { daten, rumpf } = frontmatterLesen(erster.commits[0]?.inhalt ?? '');
+    expect(daten.status).toBe('immature');
+    expect(rumpf.trimEnd().split('\n').slice(-3)).toEqual([`- ${JETZT} · Entscheidung zurückgenommen`, marke(T0, 'nicht_ausgereift'), '  > Mehr Details.']);
+    expect(erster.upserts).toEqual([expect.objectContaining({ status: 'nicht_ausgereift' })]);
+    expect(erster.commits[0]?.nachricht).toMatch(/^wissen\(ideen\): „Suche“ Entscheidung zurückgenommen\n\nWarum: /);
+    nichtsZuTun(zweiter);
+  });
+
+  it('zurückgenommen, keine Entscheidung mehr: Eintrag „zurückgenommen“, Status open', () => {
+    const d = mitVerlauf('rejected', `${marke(T1, 'verworfen')}\n  > Zu teuer.`);
+    const { erster, zweiter } = zweimal({ ...synchron(d, [entscheidung('suche', 'verworfen', 'Zu teuer.', T1)]), entscheidungen: [] });
+    const { daten, rumpf } = frontmatterLesen(erster.commits[0]?.inhalt ?? '');
+    expect(daten.status).toBe('open');
+    expect(rumpf.trimEnd().split('\n').at(-1)).toBe(`- ${JETZT} · Entscheidung zurückgenommen`);
+    expect(erster.upserts).toEqual([expect.objectContaining({ status: 'offen' })]);
+    expect(erster.ereignisse).toEqual([]);
+    nichtsZuTun(zweiter);
+  });
+
+  it('letzter Eintrag passt zur geltenden Entscheidung: nichts zu tun', () => {
+    const d = mitVerlauf('rejected', `${marke(T0, 'nicht_ausgereift')}\n${marke(T1, 'verworfen')}`);
+    nichtsZuTun(planen({ ...synchron(d, [entscheidung('suche', 'verworfen', null, T1)]), entscheidungen: [entscheidung('suche', 'verworfen', null, T1)] }));
+  });
+
+  it('Rücknahme bei von Hand geänderter Datei: Konflikt, kein Commit', () => {
+    const d = mitVerlauf('rejected', marke(T1, 'verworfen'));
+    const sync = synchron(d, [entscheidung('suche', 'verworfen', null, T1)]);
+    const geaendert = datei(d.pfad, d.inhalt.replace('Text.', 'Von Hand.'));
+    const plan = planen({ ...sync, repoDateien: [geaendert], entscheidungen: [] });
+    expect(plan.commits).toEqual([]);
+    expect(plan.konflikte).toHaveLength(1);
+    expect(plan.ereignisse.map((e) => e.rumpf.schluessel)).toEqual(['wissen.konflikt']);
+  });
+
+  it('volle Liste (500 Entscheidungen): eine fehlende gilt nicht als zurückgenommen', () => {
+    const d = mitVerlauf('rejected', marke(T1, 'verworfen'));
+    const andere = Array.from({ length: 500 }, (_, i) => entscheidung(`andere-${String(i)}`, 'geplant'));
+    nichtsZuTun(planen({ ...synchron(d, [entscheidung('suche', 'verworfen', null, T1)]), entscheidungen: andere }));
+  });
+
+  it('404 auf ideen/ ist nur ohne lebende Ideen ein leeres Repo, sonst Abbruch', () => {
+    expect(repoDateienAus({ statusCode: 404, body: {} }, [], 0)).toEqual([]);
+    expect(() => repoDateienAus({ statusCode: 404, body: {} }, [], 3)).toThrow(/404.*3/);
+  });
+
+  it('upsertParameter: Base64 ohne Kommas, dekodiert genau das JSON', () => {
+    const upsert = planen(eingabe({ repoDateien: [datei('ideen/a.md', ideeText({ title: 'A, B und „C“ 😀' }))] })).upserts[0] ?? null;
+    const param = upsertParameter(upsert);
+    expect(param).toMatch(/^[A-Za-z0-9+/=]+$/);
+    expect(JSON.parse(base64NachText(param))).toEqual(upsert);
+    expect(base64NachText(upsertParameter(null))).toBe('null');
+  });
+
+  it('Frontmatter: __proto__ ist ein gewöhnlicher Schlüssel, kein Prototyp', () => {
+    const { daten } = frontmatterLesen('---\n__proto__: boese\nconstructor: x\n---\n');
+    expect(Object.getPrototypeOf(daten)).toBeNull();
+    expect(Object.keys(daten)).toEqual(['__proto__', 'constructor']);
+    expect(({} as Record<string, unknown>).boese).toBeUndefined();
+  });
+});
+
+describe('Abschluss-Fixwelle', () => {
+  const geloescht = (id: string, pfad: string): IdeeZeile => zeile(id, pfad, { geloescht: true });
+  const lebend = zeile('andere', 'ideen/andere.md', { titel: 'Andere', blob_sha: blobSha(ideeText({ title: 'Andere', cockpit_id: 'andere' })) });
+  const andereDatei = datei('ideen/andere.md', ideeText({ title: 'Andere', cockpit_id: 'andere' }));
+
+  it('neue Datei am Pfad einer gelöschten Idee: neue Kennung, idee-neu, keine geerbte Entscheidung', () => {
+    const neu = datei('ideen/suche.md', ideeText({ title: 'Ganz neu', status: 'open' }));
+    const start = eingabe({
+      repoDateien: [andereDatei, neu],
+      ideen: [lebend, geloescht('suche', 'ideen/suche.md')],
+      entscheidungen: [entscheidung('suche', 'verworfen', 'Alt.')],
+    });
+    const { erster, zweiter } = zweimal(start);
+    expect(erster.commits).toEqual([]);
+    expect(erster.konflikte).toEqual([]);
+    expect(erster.upserts.filter((u) => u.pfad === 'ideen/suche.md')).toEqual([expect.objectContaining({ id: 'suche-2', status: 'offen', geloescht_am: null, titel: 'Ganz neu' })]);
+    expect(erster.upserts.some((u) => u.id === 'suche')).toBe(false);
+    expect(erster.ereignisse).toEqual([{ idee: 'suche-2', rumpf: { schluessel: 'wissen.idee-neu', daten: { titel: 'Ganz neu', idee: 'suche-2' } } }]);
+    nichtsZuTun(zweiter);
+  });
+
+  it('wiederhergestellte Datei mit ihrer cockpit_id belebt die gelöschte Zeile', () => {
+    const zurueck = datei('ideen/suche.md', ideeText({ title: 'Suche', status: 'open', cockpit_id: 'suche' }));
+    const { erster, zweiter } = zweimal(eingabe({ repoDateien: [andereDatei, zurueck], ideen: [lebend, geloescht('suche', 'ideen/suche.md')] }));
+    expect(erster.upserts).toEqual([expect.objectContaining({ id: 'suche', pfad: 'ideen/suche.md', geloescht_am: null, geloescht_von: null })]);
+    expect(erster.ereignisse).toEqual([]);
+    nichtsZuTun(zweiter);
+  });
+
+  it('Konflikt an einer belebten Zeile reicht nie die gelöschte Zeile durch', () => {
+    const zurueck = datei('ideen/suche.md', ideeText({ title: 'Suche', status: 'open', cockpit_id: 'suche' }, 'Text.\n\n## Verlauf\n\n- 2026-12-01T08:00:00.000Z · Entscheidung: geplant · X\n'));
+    const plan = planen(eingabe({ repoDateien: [andereDatei, zurueck], ideen: [lebend, geloescht('suche', 'ideen/suche.md')], entscheidungen: [entscheidung('suche', 'verworfen', 'x')] }));
+    expect(plan.konflikte).toHaveLength(1);
+    expect(plan.upserts).toEqual([expect.objectContaining({ id: 'suche', geloescht_am: null, geloescht_von: null, blob_sha: null })]);
+  });
+
+  it('erster Lauf (wissen.idee leer): keine idee-neu für Repo-Dateien, Erfassungen melden weiter', () => {
+    const plan = planen(eingabe({
+      repoDateien: [datei('ideen/a.md', ideeText({ title: 'A', status: 'open' })), datei('ideen/b.md', ideeText({ title: 'B', status: 'open' }))],
+      erfassungen: [erfassung('1', { titel: 'Neu' })],
+    }));
+    expect(plan.upserts).toHaveLength(3);
+    expect(plan.ereignisse.map((e) => e.idee)).toEqual(['neu']);
+  });
+
+  it('Pfade über 300 Zeichen: übergangen mit Hinweis, nichts geschrieben', () => {
+    const lang = `ideen/${'a'.repeat(300)}.md`;
+    const plan = planen(eingabe({ repoDateien: [datei(lang, ideeText({ title: 'Lang' }))] }));
+    nichtsZuTun(plan);
+    expect(plan.hinweise).toEqual([expect.stringContaining('300')]);
+  });
+});
+
+/** Eine längst gelöschte Zeile: `wissen.idee` ist nicht leer, also kein erster Lauf (der meldet keine Repo-Dateien). */
+const ALT_GELOESCHT = zeile('laengst-weg', 'ideen/laengst-weg.md', { geloescht: true });
+
+function zeile(id: string, pfad: string, extra: Partial<IdeeZeile> & { geloescht?: boolean } = {}): IdeeZeile {
+  const { geloescht, ...rest } = extra;
+  return {
+    id,
+    pfad,
+    titel: `Idee ${id}`,
+    beschreibung: 'Worum es geht.',
+    bereich: null,
+    status: 'offen',
+    verlauf: null,
+    erstellt_von_konto: null,
+    blob_sha: null,
+    konflikt: null,
+    geloescht_am: geloescht === true ? '2026-12-01T00:00:00.000Z' : null,
+    geloescht_von: geloescht === true ? 'wissen-sync' : null,
+    ...rest,
+  };
+}

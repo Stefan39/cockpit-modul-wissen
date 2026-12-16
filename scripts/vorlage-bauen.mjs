@@ -195,7 +195,7 @@ export function vorlageBauen() {
       parameters: {
         operation: 'executeQuery',
         query: lesen('vorlagen/sql/idee-speichern.sql'),
-        options: { queryReplacement: `={{ JSON.stringify(${PLAN}.upsert) }}`, queryBatching: 'independently' },
+        options: { queryReplacement: `={{ ${PLAN}.upsert_base64 }}`, queryBatching: 'independently' },
       },
       credentials: DATENBANK,
     },

@@ -4,7 +4,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { blobSha, textNachBase64 } from '../vorlagen/abgleich.js';
+import { base64NachText, blobSha, textNachBase64 } from '../vorlagen/abgleich.js';
 import { codeEinbetten, VORLAGE_DATEI, vorlageBauen } from '../scripts/vorlage-bauen.mjs';
 
 interface Knoten {
@@ -121,6 +121,9 @@ describe('Vorlage wissen-sync', () => {
     expect(knoten('Ideen lesen').parameters.query).toBe(readFileSync('vorlagen/sql/ideen-lesen.sql', 'utf8'));
     expect(knoten('Ideen lesen').executeOnce).toBe(true);
     expect(knoten('Idee speichern').parameters.query).toBe(readFileSync('vorlagen/sql/idee-speichern.sql', 'utf8'));
+    // Base64 statt JSON: n8n zerlegt den Parameter nicht an Kommas.
+    expect((knoten('Idee speichern').parameters.options as Record<string, unknown>).queryReplacement).toBe("={{ $('Plan').item.json.upsert_base64 }}");
+    expect(knoten('Idee speichern').parameters.query).toContain("convert_from(decode($1, 'base64'), 'UTF8')::jsonb");
     for (const name of ['Erfassungen lesen', 'Entscheidungen lesen']) {
       expect(knoten(name).executeOnce).toBe(true);
     }
@@ -168,6 +171,24 @@ describe('Vorlage wissen-sync', () => {
       ]);
       expect(ergebnis[0]?.json.forgejo).toMatchObject({ branch: 'main', files: [{ operation: 'create', path: 'ideen/neu.md' }] });
       expect(ergebnis[1]?.json.forgejo).toBeNull();
+      for (const schritt of ergebnis) {
+        expect(JSON.parse(base64NachText(String(schritt.json.upsert_base64)))).toEqual(schritt.json.upsert);
+      }
+    });
+
+    it('Plan: 404 auf ideen/ bei lebenden Ideen bricht ab, ohne Ideen ist es ein leeres Repo', () => {
+      const daten = (ideen: Record<string, unknown>[]): Record<string, Record<string, unknown>[]> => ({
+        Einstellungen: [einstellungen],
+        'Forgejo Ordner lesen': [{ statusCode: 404, body: {} }],
+        'Datei lesen': [{ statusCode: 200, body: { version: '9.0.0' } }],
+        'Ideen lesen': ideen,
+        'Erfassungen lesen': [{ erfassungen: [] }],
+        'Entscheidungen lesen': [{ entscheidungen: [] }],
+      });
+      const lebend = { id: 'a', pfad: 'ideen/a.md', titel: 'A', beschreibung: null, bereich: null, status: 'offen', verlauf: null, erstellt_von_konto: null, blob_sha: null, konflikt: null, geloescht_am: null, geloescht_von: null };
+      expect(() => ausfuehren('Plan', daten([lebend]))).toThrow(/404/);
+      expect(ausfuehren('Plan', daten([{ ...lebend, geloescht_am: '2026-12-01T00:00:00.000Z', geloescht_von: 'wissen-sync' }]))).toEqual([]);
+      expect(ausfuehren('Plan', daten([{}]))).toEqual([]);
     });
 
     it('Plan: bricht ab, wenn eine gelistete Datei nicht gelesen werden konnte', () => {

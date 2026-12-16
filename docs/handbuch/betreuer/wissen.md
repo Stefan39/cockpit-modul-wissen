@@ -118,6 +118,7 @@ Was wohin geht:
 | neue Erfassung | Datei `ideen/<slug des Titels>.md` mit `status: open`, `cockpit_id`, `cockpit_erfassung`; Zeile mit Ersteller (`von.id`); Quittung; Ereignis „Neue Idee“ |
 | neue Datei im Repo | Zeile; Ereignis „Neue Idee“, wenn ihr Status `open` ist (eine Datei mit `planned` oder `done` wartet auf nichts) |
 | Entscheidung im Cockpit | `status` und `updated` in der Datei, Eintrag im Abschnitt `## Verlauf` mit Zeitpunkt, Wert, Person und Begründung als Zitat; bei „Nicht ausgereift“ Ereignis an den Ersteller, wenn die Idee aus einer Erfassung stammt |
+| Entscheidung im Cockpit zurückgenommen | Eintrag `- <Zeitpunkt> · Entscheidung zurückgenommen`, dann die wieder geltende Entscheidung (Status wie sie) oder, wenn keine mehr gilt, Status `open` |
 | Statuswechsel oder Text im Repo | nur die Zeile in `wissen.idee`; das Cockpit selbst schreibt der Agent nie |
 | Datei im Repo gelöscht | Zeile markiert (`geloescht_am`, `geloescht_von = wissen-sync`), nie gelöscht |
 
@@ -125,8 +126,11 @@ Status im Repo englisch, im Cockpit deutsch: `open` ↔ offen, `planned` ↔ gep
 ↔ verworfen, `done` ↔ erledigt. Unbekannte Werte gelten als offen. Commits tragen den Autor `wissen-sync` und die Nachricht
 `wissen(ideen): <betreff>` mit Absatz `Warum: …`.
 
-**Woran der Agent eine übernommene Entscheidung erkennt:** am Eintrag `- <Zeitpunkt> · Entscheidung: <wert> · <Person>` im
-Abschnitt `## Verlauf`. Diesen Eintrag nicht von Hand ändern; Text von Menschen (Beschreibung, Begründung) kann ihn nicht
+**Woran der Agent eine übernommene Entscheidung erkennt:** am **letzten** Eintrag `- <Zeitpunkt> · Entscheidung: <wert> ·
+<Person>` (oder `… · Entscheidung zurückgenommen`) im Abschnitt `## Verlauf` der Datei, ungekürzt (in `wissen.idee.verlauf`
+steht er auf 10.000 Zeichen gekappt). Nennt er die geltende Entscheidung nicht, schreibt der Agent sie bzw. die Rücknahme.
+Liefert die API die Höchstzahl von 500 Entscheidungen, nimmt der Agent keine Rücknahme ohne Ersatz an (eine fehlende kann
+dann auch nur aus der Liste gefallen sein). Diesen Eintrag nicht von Hand ändern; Text von Menschen (Beschreibung, Begründung) kann ihn nicht
 vortäuschen, weil der Agent solche Zeilen maskiert (`\`) bzw. als eingerücktes Zitat (`  > `) schreibt.
 
 ### Einrichten in n8n
@@ -141,7 +145,9 @@ vortäuschen, weil der Agent solche Zeilen maskiert (`\`) bzw. als eingerücktes
    | `Webhook wissen-sync` | Header Auth | ein selbst gewählter Kopf, etwa Name `X-Wissen-Sync`, Wert ein langes Zufallswort; schützt „Jetzt abgleichen“ |
 
 2. **Importieren:** n8n → Workflows → Import from File → `vorlagen/wissen-sync.n8n.json`. Findet n8n einen Zugang nicht
-   über den Namen, in den Knoten mit Warnzeichen den passenden auswählen.
+   über den Namen, in den Knoten mit Warnzeichen den passenden auswählen. Wird die Vorlage ein zweites Mal in dieselbe
+   n8n-Instanz importiert (zweites Repo), im Knoten „Jetzt abgleichen“ Pfad (`wissen-sync-jetzt`) und Webhook-ID ändern —
+   beide müssen je Instanz eindeutig sein.
 3. **Knoten „Einstellungen“** ausfüllen: `forgejoUrl` (ohne `/` am Ende), `repo` als `owner/name`, `zweig`, `cockpitUrl`
    (Domain der Instanz oder `http://cockpit:3000` im selben Docker-Netz), `autorEmail` für die Commits.
 4. **Erster Lauf von Hand** (Execute Workflow), noch nicht aktivieren. Prüfen: jede Datei aus `ideen/` steht in
@@ -177,6 +183,10 @@ Danach ist `konflikt` wieder leer. Geht ein Commit ins Leere, weil die Datei zwi
 Forgejo ihn wegen des SHA ab — auch dann wird nichts überschrieben.
 
 ### Grenzen
+
+- Antwortet Forgejo auf den Ordner `ideen/` mit 404 (fehlt, aber auch bei falschem Repo, Zweig oder fehlendem Zugriff),
+  gilt das Repo nur als leer, wenn `wissen.idee` keine lebenden Ideen hat; sonst bricht der Lauf ohne Schreiben ab (Fehler
+  in der n8n-Ausführung: Einstellungen und Forgejo-Zugang prüfen).
 
 - Eine Datei **ohne** `cockpit_id`, die umbenannt wird, ist für das Cockpit eine neue Idee; die alte Zeile wird als gelöscht
   markiert. Mit `cockpit_id` bleibt sie dieselbe.

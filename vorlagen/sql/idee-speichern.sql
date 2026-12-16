@@ -1,9 +1,10 @@
--- n8n-Knoten „Idee speichern“ (Vorlage wissen-sync): ein Upsert aus `planen` als JSON im ersten Parameter (oder `null`: nichts zu tun).
+-- n8n-Knoten „Idee speichern“ (Vorlage wissen-sync): ein Upsert aus `planen` als JSON im ersten Parameter,
+-- Base64-kodiert (`upsertParameter`; so zerlegt n8n ihn nicht an Kommas), oder `null`: nichts zu tun.
 -- Schreibt nur, wenn sich etwas ändert (sonst bleibt `aktualisiert_am` stehen), und liefert immer genau eine Zeile, damit der
 -- Workflow mit Quittung und Ereignissen weiterläuft. Der Ersteller und der erste Löschzeitpunkt bleiben, wenn sie schon
 -- gesetzt sind. Nie DELETE.
 WITH eingabe AS (
-    SELECT j FROM (SELECT $1::jsonb AS j) e WHERE jsonb_typeof(j) = 'object'
+    SELECT j FROM (SELECT convert_from(decode($1, 'base64'), 'UTF8')::jsonb AS j) e WHERE jsonb_typeof(j) = 'object'
 ), geschrieben AS (
     INSERT INTO wissen.idee AS i
            (id, pfad, titel, beschreibung, bereich, status, verlauf, erstellt_von_konto, blob_sha, konflikt, geloescht_am, geloescht_von)

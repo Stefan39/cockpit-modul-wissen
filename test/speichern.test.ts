@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { testDatenbankUrl } from '@stefan39/cockpit/testen/testdatenbank';
-import { blobSha, planen } from '../vorlagen/abgleich.js';
+import { blobSha, planen, upsertParameter } from '../vorlagen/abgleich.js';
 import type { Eingabe, IdeeZeile, Plan, RepoDatei } from '../vorlagen/abgleich.js';
 import { rolleCockpitVorbereiten, wissenNeuEinspielen } from './hilfen.js';
 
@@ -20,13 +20,13 @@ const ROLLE = 'wissen_agent_test';
 describe.skipIf(!testDatenbankUrl)('SQL der Vorlage (echte Datenbank)', () => {
   let pool: pg.Pool;
 
-  /** Wie der Postgres-Knoten: ein Upsert je Aufruf als JSON-Parameter, mit den Rechten der Agentenrolle. */
+  /** Wie der Postgres-Knoten: ein Upsert je Aufruf als Base64-JSON-Parameter (`upsertParameter`), mit den Rechten der Agentenrolle. */
   async function speichern(upsert: IdeeZeile | null): Promise<number> {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
       await client.query(`SET LOCAL ROLE ${ROLLE}`);
-      const ergebnis = await client.query<{ geschrieben: number }>(SPEICHERN, [JSON.stringify(upsert)]);
+      const ergebnis = await client.query<{ geschrieben: number }>(SPEICHERN, [upsertParameter(upsert)]);
       await client.query('COMMIT');
       return ergebnis.rows[0]?.geschrieben ?? -1;
     } catch (fehler) {

@@ -20,6 +20,7 @@ import {
   statusNachCockpit,
   statusNachRepo,
   textNachBase64,
+  upsertParameter,
 } from '../vorlagen/abgleich.js';
 import type { Eingabe, Entscheidung, Erfassung, IdeeZeile, Plan, RepoDatei } from '../vorlagen/abgleich.js';
 
@@ -614,6 +615,94 @@ describe('schritte und forgejoAnfrage', () => {
     });
     const alt = { ...neu, sha: 'a'.repeat(40) };
     expect(forgejoAnfrage(alt, einstellungen).files).toEqual([{ operation: 'update', path: 'ideen/neu.md', content: textNachBase64(neu.inhalt), sha: 'a'.repeat(40) }]);
+  });
+});
+
+describe('Fix-Runde 1', () => {
+  const T0 = '2026-12-01T08:00:00.000Z';
+  const T1 = '2026-12-10T08:00:00.000Z';
+  const marke = (am: string, wert: string): string => `- ${am} · Entscheidung: ${wert} · Erika Beispiel`;
+  const mitVerlauf = (status: string, verlauf: string): RepoDatei =>
+    datei('ideen/suche.md', ideeText({ title: 'Suche', status, cockpit_id: 'suche' }, `Text.\n\n## Verlauf\n\n${verlauf}\n`));
+  /** Stand nach einem Lauf, in dem `bisher` galt (passend zum Verlauf der Datei): Zeile passt zur Datei. */
+  const synchron = (d: RepoDatei, bisher: Entscheidung[]): Eingabe => {
+    const start = eingabe({ repoDateien: [d], entscheidungen: bisher });
+    return anwenden(start, planen(start));
+  };
+
+  it('Verlauf über 10.000 Zeichen: die geltende ältere Entscheidung gilt weiter als übernommen', () => {
+    const fuell = Array.from({ length: 200 }, (_, i) => `  Notiz ${String(i)} ${'y'.repeat(80)}`).join('\n');
+    const d = mitVerlauf('open', `${marke(T0, 'verworfen')}\n  > Zu teuer.\n${fuell}`);
+    expect(d.inhalt.length).toBeGreaterThan(17000);
+    const plan = planen({ ...synchron(d, [entscheidung('suche', 'verworfen', 'Zu teuer.', T0)]), entscheidungen: [entscheidung('suche', 'verworfen', 'Zu teuer.', T0)] });
+    expect(plan.commits).toEqual([]);
+    expect(plan.konflikte).toEqual([]);
+    nichtsZuTun(plan);
+  });
+
+  it('zurückgenommen, frühere Entscheidung gilt wieder: Eintrag „zurückgenommen“, frühere neu, Status zurück', () => {
+    const d = mitVerlauf('rejected', `${marke(T0, 'nicht_ausgereift')}\n  > Mehr Details.\n${marke(T1, 'verworfen')}\n  > Zu teuer.`);
+    const start = { ...synchron(d, [entscheidung('suche', 'verworfen', 'Zu teuer.', T1)]), entscheidungen: [entscheidung('suche', 'nicht_ausgereift', 'Mehr Details.', T0)] };
+    const { erster, zweiter } = zweimal(start);
+    expect(erster.commits).toHaveLength(1);
+    const { daten, rumpf } = frontmatterLesen(erster.commits[0]?.inhalt ?? '');
+    expect(daten.status).toBe('immature');
+    expect(rumpf.trimEnd().split('\n').slice(-3)).toEqual([`- ${JETZT} · Entscheidung zurückgenommen`, marke(T0, 'nicht_ausgereift'), '  > Mehr Details.']);
+    expect(erster.upserts).toEqual([expect.objectContaining({ status: 'nicht_ausgereift' })]);
+    expect(erster.commits[0]?.nachricht).toMatch(/^wissen\(ideen\): „Suche“ Entscheidung zurückgenommen\n\nWarum: /);
+    nichtsZuTun(zweiter);
+  });
+
+  it('zurückgenommen, keine Entscheidung mehr: Eintrag „zurückgenommen“, Status open', () => {
+    const d = mitVerlauf('rejected', `${marke(T1, 'verworfen')}\n  > Zu teuer.`);
+    const { erster, zweiter } = zweimal({ ...synchron(d, [entscheidung('suche', 'verworfen', 'Zu teuer.', T1)]), entscheidungen: [] });
+    const { daten, rumpf } = frontmatterLesen(erster.commits[0]?.inhalt ?? '');
+    expect(daten.status).toBe('open');
+    expect(rumpf.trimEnd().split('\n').at(-1)).toBe(`- ${JETZT} · Entscheidung zurückgenommen`);
+    expect(erster.upserts).toEqual([expect.objectContaining({ status: 'offen' })]);
+    expect(erster.ereignisse).toEqual([]);
+    nichtsZuTun(zweiter);
+  });
+
+  it('letzter Eintrag passt zur geltenden Entscheidung: nichts zu tun', () => {
+    const d = mitVerlauf('rejected', `${marke(T0, 'nicht_ausgereift')}\n${marke(T1, 'verworfen')}`);
+    nichtsZuTun(planen({ ...synchron(d, [entscheidung('suche', 'verworfen', null, T1)]), entscheidungen: [entscheidung('suche', 'verworfen', null, T1)] }));
+  });
+
+  it('Rücknahme bei von Hand geänderter Datei: Konflikt, kein Commit', () => {
+    const d = mitVerlauf('rejected', marke(T1, 'verworfen'));
+    const sync = synchron(d, [entscheidung('suche', 'verworfen', null, T1)]);
+    const geaendert = datei(d.pfad, d.inhalt.replace('Text.', 'Von Hand.'));
+    const plan = planen({ ...sync, repoDateien: [geaendert], entscheidungen: [] });
+    expect(plan.commits).toEqual([]);
+    expect(plan.konflikte).toHaveLength(1);
+    expect(plan.ereignisse.map((e) => e.rumpf.schluessel)).toEqual(['wissen.konflikt']);
+  });
+
+  it('volle Liste (500 Entscheidungen): eine fehlende gilt nicht als zurückgenommen', () => {
+    const d = mitVerlauf('rejected', marke(T1, 'verworfen'));
+    const andere = Array.from({ length: 500 }, (_, i) => entscheidung(`andere-${String(i)}`, 'geplant'));
+    nichtsZuTun(planen({ ...synchron(d, [entscheidung('suche', 'verworfen', null, T1)]), entscheidungen: andere }));
+  });
+
+  it('404 auf ideen/ ist nur ohne lebende Ideen ein leeres Repo, sonst Abbruch', () => {
+    expect(repoDateienAus({ statusCode: 404, body: {} }, [], 0)).toEqual([]);
+    expect(() => repoDateienAus({ statusCode: 404, body: {} }, [], 3)).toThrow(/404.*3/);
+  });
+
+  it('upsertParameter: Base64 ohne Kommas, dekodiert genau das JSON', () => {
+    const upsert = planen(eingabe({ repoDateien: [datei('ideen/a.md', ideeText({ title: 'A, B und „C“ 😀' }))] })).upserts[0] ?? null;
+    const param = upsertParameter(upsert);
+    expect(param).toMatch(/^[A-Za-z0-9+/=]+$/);
+    expect(JSON.parse(base64NachText(param))).toEqual(upsert);
+    expect(base64NachText(upsertParameter(null))).toBe('null');
+  });
+
+  it('Frontmatter: __proto__ ist ein gewöhnlicher Schlüssel, kein Prototyp', () => {
+    const { daten } = frontmatterLesen('---\n__proto__: boese\nconstructor: x\n---\n');
+    expect(Object.getPrototypeOf(daten)).toBeNull();
+    expect(Object.keys(daten)).toEqual(['__proto__', 'constructor']);
+    expect(({} as Record<string, unknown>).boese).toBeUndefined();
   });
 });
 

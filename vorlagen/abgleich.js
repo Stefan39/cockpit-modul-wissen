@@ -13,8 +13,10 @@
  *   Eine Datei ohne `cockpit_id`, die umbenannt wird, ist für das Cockpit eine neue Idee.
  * - **Erfassung** → Datei `ideen/<slug des Titels>.md` mit `status: open`, Quittung mit der Kennung, Ereignis `idee-neu`.
  *   `cockpit_erfassung` im Frontmatter erkennt eine schon geschriebene Erfassung wieder (Quittung ging verloren).
- * - **Entscheidung** (geltend, Wert einer Option): übernommen ist sie, wenn ihr Eintrag `- <am> · Entscheidung: <wert>` im
- *   Abschnitt `## Verlauf` steht. Sonst schreibt der Agent Status und Eintrag ins Repo — aber nur, wenn die Datei seit dem
+ * - **Entscheidung** (geltend, Wert einer Option): übernommen ist sie, wenn der **letzte** Entscheidungseintrag im
+ *   Abschnitt `## Verlauf` (ungekürzt) `- <am> · Entscheidung: <wert>` genau sie nennt. Ist der letzte Eintrag jünger als die
+ *   geltende Entscheidung oder gibt es keine mehr, wurde er im Cockpit zurückgenommen: `- <jetzt> · Entscheidung
+ *   zurückgenommen`, dazu die wieder geltende Entscheidung bzw. Status `open`. Sonst schreibt der Agent Status und Eintrag ins Repo — aber nur, wenn die Datei seit dem
  *   letzten Abgleich unverändert ist (`blob_sha`). Hat ein Mensch sie geändert und steht dort schon der entschiedene Status,
  *   gilt die Änderung und der Eintrag folgt im nächsten Lauf; sonst ist es ein **Konflikt** (E9): nichts wird geschrieben,
  *   `wissen.konflikt` einmal je Stand gemeldet, bis ein Mensch die Datei angleicht. `done` im Repo geht jeder Entscheidung
@@ -55,6 +57,8 @@ const KENNUNG = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const BEREICH = /^[a-z][a-z0-9_-]{0,39}$/;
 const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const MAX_TEXT = 10000;
+/** Höchstzahl der Entscheidungen, die `GET /intern/vorgaenge/entscheidungen` liefert. */
+const MAX_ENTSCHEIDUNGEN = 500;
 
 /** Repo-Status (englisch, wie in `~/Wissen`) → Wert im Cockpit. */
 const STATUS_NACH_COCKPIT = /** @type {Record<string, string>} */ ({
@@ -384,10 +388,9 @@ function wertLesen(kopf, folge) {
  */
 export function frontmatterLesen(text) {
   const norm = text.replace(/^\ufeff/, '').replace(/\r\n?/g, '\n');
-  /** @type {Record<string, FrontmatterWert>} */
-  const daten = {};
-  /** @type {Record<string, string>} */
-  const roh = {};
+  // Ohne Prototyp: ein Schlüssel `__proto__` im Frontmatter ist ein gewöhnliches Feld.
+  const daten = /** @type {Record<string, FrontmatterWert>} */ (Object.create(null));
+  const roh = /** @type {Record<string, string>} */ (Object.create(null));
   if (!norm.startsWith('---\n')) return { daten, rumpf: norm, roh };
   const zeilen = norm.slice(4).split('\n');
   const ende = zeilen.findIndex((z) => z === '---' || z === '...');
@@ -525,14 +528,23 @@ function verlaufEintrag(e) {
   return [kopf, ...begruendung.split('\n').map((z) => `  > ${z.replace(/\t/g, '  ')}`.trimEnd())].join('\n');
 }
 
+const VERLAUF_ENTSCHEIDUNG = /^- (\d{4}-\d{2}-\d{2}T[0-9:.]+Z) · Entscheidung(?:: ([a-z_]+)| zurückgenommen)(?: · .*)?$/;
+
 /**
+ * Der Stand, den das Repo zuletzt übernommen hat: die letzte Zeile `- <am> · Entscheidung: <wert> …` oder
+ * `- <am> · Entscheidung zurückgenommen` im (ungekürzten) Abschnitt `## Verlauf`; `null`, wenn es keine gibt.
  * @param {string | null} verlauf
- * @param {Entscheidung} e
+ * @returns {{ am: string, wert: string | null } | null} `wert: null` = zurückgenommen, keine Entscheidung gilt
  */
-function entscheidungUebernommen(verlauf, e) {
-  if (verlauf === null) return false;
-  const marke = `- ${e.am} · Entscheidung: ${e.wert}`;
-  return verlauf.split('\n').some((z) => z === marke || z.startsWith(`${marke} · `));
+function letzteEntscheidung(verlauf) {
+  if (verlauf === null) return null;
+  /** @type {{ am: string, wert: string | null } | null} */
+  let letzte = null;
+  for (const zeile of verlauf.split('\n')) {
+    const t = VERLAUF_ENTSCHEIDUNG.exec(zeile);
+    if (t !== null) letzte = { am: t[1] ?? '', wert: t[2] ?? null };
+  }
+  return letzte;
 }
 
 /**
@@ -716,40 +728,59 @@ export function planen(eingabe) {
     plan.ereignisse.push({ idee: id, rumpf: { schluessel: `${MODUL}.idee-neu`, daten: { titel: ereignisTitel(titel), idee: id } } });
   }
 
-  // 3. Jede Datei: offene Entscheidung schreiben, Konflikt melden oder die Zeile nachziehen.
+  // 3. Jede Datei: geltende Entscheidung (oder ihre Rücknahme) schreiben, Konflikt melden oder die Zeile nachziehen.
+  // Ist die Liste der Entscheidungen voll (Grenze der API), fehlt eine nicht sicher wegen Rücknahme: dann keine Rücknahme.
+  const listeVollstaendig = (eingabe.entscheidungen ?? []).length < MAX_ENTSCHEIDUNGEN;
   for (const d of dateien) {
     const id = idNachPfad.get(d.pfad) ?? '';
     const alt = zeileNachId.get(id);
     const ausRepo = zeileAusDatei(d, id, alt, kontoNachPfad.get(d.pfad) ?? null);
     const e = entscheidungNachId.get(id);
+    // Ungekürzt: in der Datenbank steht der Verlauf auf 10.000 Zeichen gekappt, die Datei ist maßgeblich.
+    const letzte = letzteEntscheidung(rumpfTeilen(frontmatterLesen(d.inhalt).rumpf).verlauf);
+    /** @type {{ ziel: string, eintraege: string[], e: Entscheidung | null, zurueck: boolean, marke: string } | null} */
+    let aktion = null;
     // `erledigt` im Repo geht jeder Entscheidung vor (wie in der Modul-View): nie überschreiben, kein Konflikt.
-    const offen = e !== undefined && ausRepo.status !== 'erledigt' && !entscheidungUebernommen(ausRepo.verlauf, e);
+    if (ausRepo.status !== 'erledigt') {
+      const zurueckEintrag = `- ${jetzt} · Entscheidung zurückgenommen`;
+      if (e !== undefined && !(letzte !== null && letzte.am === e.am && letzte.wert === e.wert)) {
+        // Ist der zuletzt übernommene Stand jünger als die geltende Entscheidung, wurde er im Cockpit zurückgenommen.
+        const zurueck = letzte !== null && letzte.wert !== null && letzte.am > e.am;
+        aktion = { ziel: e.wert, eintraege: zurueck ? [zurueckEintrag, verlaufEintrag(e)] : [verlaufEintrag(e)], e, zurueck, marke: `${e.am}|${e.wert}` };
+      } else if (e === undefined && letzte !== null && letzte.wert !== null && listeVollstaendig) {
+        aktion = { ziel: 'offen', eintraege: [zurueckEintrag], e: null, zurueck: true, marke: `zurueck|${letzte.am}` };
+      }
+    }
     const unveraendert = alt !== undefined && alt.blob_sha !== null && alt.blob_sha === ausRepo.blob_sha && alt.geloescht_am === null;
 
-    if (offen && unveraendert) {
+    if (aktion !== null && unveraendert) {
       const { daten, rumpf, roh } = frontmatterLesen(d.inhalt);
-      const inhalt = frontmatterSchreiben({ ...daten, status: statusNachRepo(e.wert) ?? 'open', updated: datum(jetzt) }, verlaufAnhaengen(rumpf, verlaufEintrag(e)), roh);
+      const inhalt = frontmatterSchreiben({ ...daten, status: statusNachRepo(aktion.ziel) ?? 'open', updated: datum(jetzt) }, verlaufAnhaengen(rumpf, aktion.eintraege.join('\n')), roh);
       const neu = { pfad: d.pfad, sha: blobSha(inhalt), inhalt };
-      const grund = e.begruendung === null ? 'ohne Begründung' : 'Begründung im Verlauf der Datei';
-      plan.commits.push({
-        idee: id,
-        pfad: d.pfad,
-        inhalt,
-        sha: d.sha,
-        neuer_sha: neu.sha,
-        nachricht: nachricht(ausRepo.titel, `%t ${ENTSCHIEDEN_WORT[e.wert] ?? e.wert}`, `Entscheidung im Cockpit von ${einzeilig(e.von) || 'unbekannt'} am ${datum(e.am)}, ${grund}.`),
-      });
+      const ae = aktion.e;
+      let betreff;
+      let warum;
+      if (aktion.zurueck) {
+        betreff = '%t Entscheidung zurückgenommen';
+        warum = ae === null ? 'Entscheidung im Cockpit zurückgenommen, es gilt keine mehr.' : `Entscheidung im Cockpit zurückgenommen, es gilt wieder „${ENTSCHIEDEN_WORT[ae.wert] ?? ae.wert}“ vom ${datum(ae.am)}.`;
+      } else if (ae !== null) {
+        betreff = `%t ${ENTSCHIEDEN_WORT[ae.wert] ?? ae.wert}`;
+        warum = `Entscheidung im Cockpit von ${einzeilig(ae.von) || 'unbekannt'} am ${datum(ae.am)}, ${ae.begruendung === null ? 'ohne Begründung' : 'Begründung im Verlauf der Datei'}.`;
+      } else {
+        continue;
+      }
+      plan.commits.push({ idee: id, pfad: d.pfad, inhalt, sha: d.sha, neuer_sha: neu.sha, nachricht: nachricht(ausRepo.titel, betreff, warum) });
       plan.upserts.push(zeileAusDatei(neu, id, alt, ausRepo.erstellt_von_konto));
       const ersteller = ausRepo.erstellt_von_konto;
-      if (e.wert === 'nicht_ausgereift' && ersteller !== null) {
+      if (!aktion.zurueck && ae?.wert === 'nicht_ausgereift' && ersteller !== null) {
         plan.ereignisse.push({ idee: id, rumpf: { schluessel: `${MODUL}.idee-zurueck`, betrifft: ersteller, daten: { titel: ereignisTitel(ausRepo.titel), idee: id } } });
       }
       continue;
     }
 
-    if (offen && ausRepo.status !== e.wert) {
-      const marke = `${ausRepo.blob_sha ?? d.sha}|${e.am}|${e.wert}`.slice(0, 200);
-      plan.konflikte.push({ idee: id, pfad: d.pfad, grund: `Datei im Repo geändert, Entscheidung „${e.wert}“ vom ${e.am} noch nicht übernommen` });
+    if (aktion !== null && ausRepo.status !== aktion.ziel) {
+      const marke = `${ausRepo.blob_sha ?? d.sha}|${aktion.marke}`.slice(0, 200);
+      plan.konflikte.push({ idee: id, pfad: d.pfad, grund: `Datei im Repo geändert, Stand „${aktion.ziel}“ aus dem Cockpit (${aktion.marke}) noch nicht übernommen` });
       if (alt?.konflikt !== marke) {
         plan.upserts.push({ ...(alt ?? { ...ausRepo, blob_sha: null }), konflikt: marke });
         plan.ereignisse.push({ idee: id, rumpf: { schluessel: `${MODUL}.konflikt`, daten: { titel: ereignisTitel(ausRepo.titel), idee: id } } });
@@ -826,15 +857,21 @@ export function ideenPfade(ordner) {
 
 /**
  * Die Ideen-Dateien aus den Antworten von Forgejo: der Ordner (`GET …/contents/ideen`) und je Datei `GET …/contents/<pfad>`,
- * beide als volle Antwort `{ statusCode, body }`. Ein fehlender Ordner (404) ist ein leeres Repo. Ist der Ordner oder eine
+ * beide als volle Antwort `{ statusCode, body }`. Ein fehlender Ordner (404) ist nur dann ein leeres Repo, wenn es keine
+ * lebenden Zeilen gibt (sonst falsches Repo, Zweig oder Zugang: Abbruch). Ist der Ordner oder eine
  * gelistete Datei nicht lesbar, bricht der Lauf ab — sonst sähe `planen` die Idee als gelöscht.
  * @param {unknown} ordner
  * @param {unknown[]} antworten
+ * @param {number} [lebende] nicht gelöschte Zeilen in `wissen.idee`
  * @returns {RepoDatei[]}
  */
-export function repoDateienAus(ordner, antworten) {
+export function repoDateienAus(ordner, antworten, lebende = 0) {
   const o = /** @type {{ statusCode?: unknown, body?: unknown }} */ (ordner ?? {});
-  if (o.statusCode === 404) return [];
+  if (o.statusCode === 404) {
+    // Forgejo antwortet 404 auch bei falschem Repo, Zweig oder fehlendem Zugriff: leer nur, wenn es nichts zu verlieren gibt.
+    if (lebende > 0) throw new Error(`Ordner ${ORDNER}/ nicht gefunden (404), aber ${String(lebende)} Ideen in wissen.idee: Repo, Zweig und Zugang prüfen`);
+    return [];
+  }
   if (o.statusCode !== 200 || !Array.isArray(o.body)) throw new Error(`Ordner ${ORDNER}/ nicht lesbar (Status ${String(o.statusCode)})`);
   const gelistet = ideenPfade(o);
   /** @type {Map<string, { sha: string, content: string }>} */
@@ -851,4 +888,13 @@ export function repoDateienAus(ordner, antworten) {
     if (g === undefined) throw new Error(`Datei ${pfad} nicht lesbar`);
     return { pfad, sha: g.sha, inhalt: base64NachText(g.content) };
   });
+}
+
+/**
+ * Der Parameter für den Postgres-Knoten „Idee speichern“: der Upsert als JSON, Base64-kodiert, damit n8n ihn nicht an
+ * Kommas zerlegt. Die SQL dekodiert mit `convert_from(decode($1, 'base64'), 'UTF8')::jsonb`.
+ * @param {IdeeZeile | null} upsert
+ */
+export function upsertParameter(upsert) {
+  return textNachBase64(JSON.stringify(upsert));
 }

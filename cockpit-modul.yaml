@@ -73,7 +73,7 @@ ansicht:
     - { name: aktualisiert_am, label: "Zuletzt geändert", format: zeitpunkt }
   rollen: [betriebs_admin, betrieb_mitarbeiter]
   eingriffe: [erfassen, entscheiden]
-  fach: { schema: wissen, mindestens: 1 }
+  fach: { schema: wissen, mindestens: 2 }
   agent: wissen-sync
   statuswoerter: { rot: "Offen", gelb: "Nicht ausgereift", gruen: "Entschieden" }
   erfassen:

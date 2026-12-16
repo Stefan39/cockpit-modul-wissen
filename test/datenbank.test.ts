@@ -87,15 +87,20 @@ describe.skipIf(!testDatenbankUrl)('Modul „Wissen“ (echte Datenbank)', () =>
       expect(ergebnis.fehler).toContain('wissen._migration fehlt');
     });
 
-    it('bucht die Fachmigration 0001 und lässt sie nicht doppelt laufen', async () => {
-      const gebucht = await pool.query<{ version: number; herkunft: string }>('SELECT version, herkunft FROM wissen._migration');
-      expect(gebucht.rows).toEqual([{ version: 1, herkunft: 'test:wissen/0001_idee.sql' }]);
-      const client = await pool.connect();
-      try {
-        await expect(client.query(readFileSync('sql/wissen/0001_idee.sql', 'utf8'))).rejects.toThrow(/schon eingespielt/);
-      } finally {
-        await client.query('ROLLBACK');
-        client.release();
+    it('bucht die Fachmigrationen 0001 und 0002 und lässt sie nicht doppelt laufen', async () => {
+      const gebucht = await pool.query<{ version: number; herkunft: string }>('SELECT version, herkunft FROM wissen._migration ORDER BY version');
+      expect(gebucht.rows).toEqual([
+        { version: 1, herkunft: 'test:wissen/0001_idee.sql' },
+        { version: 2, herkunft: 'test:wissen/0002_konflikt.sql' },
+      ]);
+      for (const datei of ['sql/wissen/0001_idee.sql', 'sql/wissen/0002_konflikt.sql']) {
+        const client = await pool.connect();
+        try {
+          await expect(client.query(readFileSync(datei, 'utf8'))).rejects.toThrow(/schon eingespielt/);
+        } finally {
+          await client.query('ROLLBACK');
+          client.release();
+        }
       }
     });
   });
@@ -219,7 +224,7 @@ describe.skipIf(!testDatenbankUrl)('Modul „Wissen“ (echte Datenbank)', () =>
         await client.query('SET LOCAL ROLE cockpit');
         expect((await client.query('SELECT id FROM cockpit.v_modul_wissen_idee')).rowCount).toBe(1);
         expect((await client.query('SELECT wert FROM cockpit.v_modul_wissen_widget_offen')).rowCount).toBe(1);
-        expect((await client.query('SELECT version FROM wissen._migration')).rowCount).toBe(1);
+        expect((await client.query('SELECT version FROM wissen._migration')).rowCount).toBe(2);
         await expect(client.query("UPDATE wissen.idee SET titel = 'x'")).rejects.toThrow(/permission denied/);
       } finally {
         await client.query('ROLLBACK');

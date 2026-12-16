@@ -42,7 +42,7 @@ describe('Manifest cockpit-modul.yaml', () => {
     const ansicht = manifest.ansicht;
     expect(ansicht?.ansicht).toBe('liste-detail');
     expect(ansicht?.eingriffe).toEqual(['erfassen', 'entscheiden']);
-    expect(ansicht?.fach).toEqual({ schema: 'wissen', mindestens: 1 });
+    expect(ansicht?.fach).toEqual({ schema: 'wissen', mindestens: 2 });
     expect(ansicht?.rollen).toEqual(['betriebs_admin', 'betrieb_mitarbeiter']);
   });
 

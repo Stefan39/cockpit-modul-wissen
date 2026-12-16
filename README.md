@@ -14,13 +14,13 @@ Braucht Cockpit **2.1.0** oder neuer.
 | `cockpit-modul.yaml` | Modul-Manifest: Menü, Widget, Rechte, Agent, Ereignisse, die Seite (`ansicht`) |
 | `sql/wissen/` | Fachmigrationen des Schemas `wissen` |
 | `sql/cockpit/` | Modul-View und Widget-View |
+| `vorlagen/wissen-sync.n8n.json` | n8n-Workflow für den Abgleich Repo ↔ Cockpit (erzeugt mit `npm run vorlage`) |
+| `vorlagen/abgleich.js` | die Logik des Abgleichs als reines JavaScript |
 | `demo/ideen.sql` | erfundene Ideen für eine Demo-Instanz |
 | `docs/handbuch/benutzer/wissen.md` | Ideen erfassen und entscheiden |
 | `docs/handbuch/admin/wissen.md` | Rechte, Meldungen, Widget |
-| `docs/handbuch/betreuer/wissen.md` | Einrichten, Agentenrolle, welcher Stand gilt, Entwicklung |
-| `test/` | Manifest gegen den Validator des Kerns, Views und Einspielen gegen eine Testdatenbank |
-
-Die n8n-Vorlage für den Abgleich (`vorlagen/`) folgt.
+| `docs/handbuch/betreuer/wissen.md` | Einrichten, Agentenrolle, Abgleich in n8n, Konflikte, Entwicklung |
+| `test/` | Manifest, Views und Einspielen, Abgleich-Logik, SQL und Vorlage |
 
 ## Entwicklung
 
@@ -30,6 +30,7 @@ TEST_DATABASE_URL=postgres://postgres:dev@localhost:5432/wissen_modul_test npm t
 npm run typecheck
 npm run lint
 npm run secretscan
+npm run vorlage      # n8n-Vorlage neu bauen
 ```
 
 Die Datenbank-Tests brauchen PostgreSQL 16 (etwa den Dev-Stack des Kerns, `docker/compose.dev.yaml`); ohne

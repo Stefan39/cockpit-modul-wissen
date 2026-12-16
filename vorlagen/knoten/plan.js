@@ -1,0 +1,24 @@
+// @ts-check
+/**
+ * n8n-Code-Knoten „Plan“: sammelt die Ausgaben der lesenden Knoten, ruft `planen` und gibt je Idee einen Schritt aus
+ * (Commit mit fertigem Forgejo-Rumpf, Upsert, Quittung, Ereignisse). Alle Entscheidungen trifft `planen`.
+ */
+import { forgejoAnfrage, planen, repoDateienAus, schritte } from '../abgleich.js';
+
+/** @typedef {import('../abgleich.js').IdeeZeile} IdeeZeile */
+/** @typedef {import('../abgleich.js').Erfassung} Erfassung */
+/** @typedef {import('../abgleich.js').Entscheidung} Entscheidung */
+
+export function knoten() {
+  const einstellungen = $('Einstellungen').first().json;
+  const repoDateien = repoDateienAus(
+    $('Forgejo Ordner lesen').first().json,
+    $('Datei lesen').all().map((i) => i.json),
+  );
+  const ideen = /** @type {IdeeZeile[]} */ (/** @type {unknown} */ ($('Ideen lesen').all().map((i) => i.json).filter((z) => typeof z.id === 'string')));
+  const erfassungen = /** @type {Erfassung[]} */ ($('Erfassungen lesen').first().json.erfassungen ?? []);
+  const entscheidungen = /** @type {Entscheidung[]} */ ($('Entscheidungen lesen').first().json.entscheidungen ?? []);
+  const plan = planen({ repoDateien, ideen, erfassungen, entscheidungen, jetzt: new Date().toISOString() });
+  const ziel = { zweig: String(einstellungen.zweig), autorEmail: String(einstellungen.autorEmail) };
+  return schritte(plan).map((s) => ({ json: { ...s, forgejo: s.commit === null ? null : forgejoAnfrage(s.commit, ziel) } }));
+}

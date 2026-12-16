@@ -17,7 +17,8 @@
  *   Abschnitt `## Verlauf` steht. Sonst schreibt der Agent Status und Eintrag ins Repo — aber nur, wenn die Datei seit dem
  *   letzten Abgleich unverändert ist (`blob_sha`). Hat ein Mensch sie geändert und steht dort schon der entschiedene Status,
  *   gilt die Änderung und der Eintrag folgt im nächsten Lauf; sonst ist es ein **Konflikt** (E9): nichts wird geschrieben,
- *   `wissen.konflikt` einmal je Stand gemeldet, bis ein Mensch die Datei angleicht.
+ *   `wissen.konflikt` einmal je Stand gemeldet, bis ein Mensch die Datei angleicht. `done` im Repo geht jeder Entscheidung
+ *   vor (wie in der Modul-View): sie wird dann nicht mehr geschrieben.
  * - **Änderung im Repo** ohne offene Entscheidung → nur `wissen.idee` (Status, Titel, Text). Das Cockpit selbst schreibt der
  *   Agent nie, auch keine Entscheidung.
  * - **Datei verschwunden** → Zeile markiert (`geloescht_am`, `geloescht_von`), nie gelöscht.
@@ -614,7 +615,8 @@ function zeileGleich(a, b) {
  * @param {string} warum
  */
 function nachricht(titel, betreff, warum) {
-  return `wissen(ideen): ${betreff.replace('%t', `„${kuerzen(einzeilig(titel), 60)}“`)}\n\nWarum: ${warum}`;
+  const zitat = `„${kuerzen(einzeilig(titel), 60)}“`;
+  return `wissen(ideen): ${betreff.replace('%t', () => zitat)}\n\nWarum: ${warum}`;
 }
 
 /**
@@ -720,7 +722,8 @@ export function planen(eingabe) {
     const alt = zeileNachId.get(id);
     const ausRepo = zeileAusDatei(d, id, alt, kontoNachPfad.get(d.pfad) ?? null);
     const e = entscheidungNachId.get(id);
-    const offen = e !== undefined && !entscheidungUebernommen(ausRepo.verlauf, e);
+    // `erledigt` im Repo geht jeder Entscheidung vor (wie in der Modul-View): nie überschreiben, kein Konflikt.
+    const offen = e !== undefined && ausRepo.status !== 'erledigt' && !entscheidungUebernommen(ausRepo.verlauf, e);
     const unveraendert = alt !== undefined && alt.blob_sha !== null && alt.blob_sha === ausRepo.blob_sha && alt.geloescht_am === null;
 
     if (offen && unveraendert) {
@@ -794,16 +797,31 @@ export function schritte(plan) {
 }
 
 /**
- * Die Anfrage an die Forgejo-API (`/api/v1/repos/<owner>/<repo>/contents/<pfad>`) für einen Commit.
+ * Der Rumpf für Forgejo `POST /api/v1/repos/<owner>/<repo>/contents` (mehrere Dateien in einem Commit, hier genau eine):
+ * `create` für eine neue Datei, `update` mit dem bisherigen Blob-SHA — hat ein Mensch die Datei inzwischen geändert, lehnt
+ * Forgejo ab und nichts wird überschrieben.
  * @param {Commit} commit
  * @param {{ zweig: string, autorEmail: string }} einstellungen
  */
 export function forgejoAnfrage(commit, einstellungen) {
   const person = { name: AGENT, email: einstellungen.autorEmail };
-  /** @type {{ branch: string, content: string, message: string, author: typeof person, committer: typeof person, sha?: string }} */
-  const rumpf = { branch: einstellungen.zweig, content: textNachBase64(commit.inhalt), message: commit.nachricht, author: person, committer: person };
-  if (commit.sha !== null) rumpf.sha = commit.sha;
-  return { methode: commit.sha === null ? 'POST' : 'PUT', pfad: commit.pfad, rumpf };
+  /** @type {{ operation: string, path: string, content: string, sha?: string }} */
+  const datei = { operation: commit.sha === null ? 'create' : 'update', path: commit.pfad, content: textNachBase64(commit.inhalt) };
+  if (commit.sha !== null) datei.sha = commit.sha;
+  return { branch: einstellungen.zweig, message: commit.nachricht, author: person, committer: person, files: [datei] };
+}
+
+/**
+ * Die Ideen-Dateien, die der Ordner `ideen/` listet (Antwort von `GET …/contents/ideen`, voll mit `statusCode`).
+ * @param {unknown} ordner
+ * @returns {string[]}
+ */
+export function ideenPfade(ordner) {
+  const o = /** @type {{ body?: unknown }} */ (ordner ?? {});
+  if (!Array.isArray(o.body)) return [];
+  return /** @type {{ type?: unknown, path?: unknown }[]} */ (o.body)
+    .filter((e) => e.type === 'file' && typeof e.path === 'string' && PFAD.test(e.path))
+    .map((e) => String(e.path));
 }
 
 /**
@@ -818,9 +836,7 @@ export function repoDateienAus(ordner, antworten) {
   const o = /** @type {{ statusCode?: unknown, body?: unknown }} */ (ordner ?? {});
   if (o.statusCode === 404) return [];
   if (o.statusCode !== 200 || !Array.isArray(o.body)) throw new Error(`Ordner ${ORDNER}/ nicht lesbar (Status ${String(o.statusCode)})`);
-  const gelistet = /** @type {{ type?: unknown, path?: unknown }[]} */ (o.body)
-    .filter((e) => e.type === 'file' && typeof e.path === 'string' && PFAD.test(e.path))
-    .map((e) => String(e.path));
+  const gelistet = ideenPfade(o);
   /** @type {Map<string, { sha: string, content: string }>} */
   const gelesen = new Map();
   for (const a of antworten) {

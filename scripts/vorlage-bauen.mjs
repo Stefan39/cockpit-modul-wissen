@@ -1,0 +1,266 @@
+// @ts-check
+/**
+ * Baut die n8n-Vorlage `vorlagen/wissen-sync.n8n.json` (`npm run vorlage`, E10): Knoten und Verbindungen stehen hier, die
+ * Logik kommt aus `vorlagen/abgleich.js` und `vorlagen/knoten/*.js` (eingebettet ohne `import`/`export`), die SQL aus
+ * `vorlagen/sql/`. Ein Test prüft, dass die eingecheckte Datei genau dem entspricht, was dieses Skript erzeugt.
+ *
+ * In die Vorlage gehören nur Platzhalter: Adressen im Knoten „Einstellungen“, Zugänge als Credential-Namen. Keine Geheimnisse.
+ */
+import { readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+
+const WURZEL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+export const VORLAGE_DATEI = path.join(WURZEL, 'vorlagen', 'wissen-sync.n8n.json');
+
+/** @param {string} datei relativ zur Wurzel */
+function lesen(datei) {
+  return readFileSync(path.join(WURZEL, datei), 'utf8');
+}
+
+/**
+ * Macht aus einem ES-Modul Code für einen n8n-Code-Knoten: ohne `// @ts-check`, ohne `import`-Zeilen, ohne `export`.
+ * @param {string} quelle
+ */
+export function codeEinbetten(quelle) {
+  return quelle
+    .split('\n')
+    .filter((zeile) => zeile !== '// @ts-check' && !zeile.startsWith('import '))
+    .map((zeile) => zeile.replace(/^export /, ''))
+    .join('\n')
+    .trim();
+}
+
+/**
+ * @param {string} knoten Datei in `vorlagen/knoten/`
+ * @param {boolean} mitAbgleich `abgleich.js` voranstellen
+ */
+function codeKnoten(knoten, mitAbgleich) {
+  const teile = [`// Erzeugt von scripts/vorlage-bauen.mjs (npm run vorlage) aus vorlagen/${mitAbgleich ? 'abgleich.js und vorlagen/' : ''}knoten/${knoten}. Nicht hier ändern.`];
+  if (mitAbgleich) teile.push(codeEinbetten(lesen('vorlagen/abgleich.js')));
+  teile.push(codeEinbetten(lesen(`vorlagen/knoten/${knoten}`)), 'return knoten();');
+  return `${teile.join('\n\n')}\n`;
+}
+
+const E = "$('Einstellungen').first().json";
+const PLAN = "$('Plan').item.json";
+const VOLL = { response: { response: { fullResponse: true, neverError: true } } };
+const FORGEJO = { httpHeaderAuth: { name: 'Forgejo wissen-sync' } };
+const COCKPIT = { httpHeaderAuth: { name: 'Cockpit wissen-sync' } };
+const DATENBANK = { postgres: { name: 'Cockpit DB wissen-sync' } };
+
+/**
+ * @param {string} url
+ * @param {Record<string, unknown>} [weiter]
+ */
+function http(url, weiter = {}) {
+  return { url, authentication: 'genericCredentialType', genericAuthType: 'httpHeaderAuth', ...weiter, options: weiter.options ?? {} };
+}
+
+/**
+ * @param {string} url
+ * @param {string} rumpf Ausdruck für den JSON-Rumpf
+ * @param {Record<string, unknown>} [options]
+ */
+function httpPost(url, rumpf, options = {}) {
+  return http(url, { method: 'POST', sendBody: true, specifyBody: 'json', jsonBody: `={{ ${rumpf} }}`, options });
+}
+
+/**
+ * @param {string} id
+ * @param {string} bedingung
+ */
+function wenn(id, bedingung) {
+  return {
+    conditions: {
+      options: { caseSensitive: true, leftValue: '', typeValidation: 'strict', version: 2 },
+      conditions: [{ id, leftValue: `={{ ${bedingung} }}`, rightValue: '', operator: { type: 'boolean', operation: 'true', singleValue: true } }],
+      combinator: 'and',
+    },
+    options: {},
+  };
+}
+
+/** @param {[string, string, string][]} felder */
+function zuweisungen(felder) {
+  return { assignments: { assignments: felder.map(([id, name, value]) => ({ id, name, value, type: 'string' })) }, options: {} };
+}
+
+const NOTIZ = `## Wissen-Abgleich (wissen-sync)
+
+Gleicht \`ideen/*.md\` im Forgejo-Repo mit dem Cockpit-Modul „Wissen“ ab: alle 5 Minuten und per POST auf den Webhook „Jetzt abgleichen“.
+
+**Vor dem Aktivieren:**
+1. Knoten „Einstellungen“: Adressen von Forgejo und Cockpit, Repo \`owner/name\`, Zweig, E-Mail des Commit-Autors.
+2. Zugänge (Credentials) anlegen und in den Knoten auswählen: \`Forgejo wissen-sync\`, \`Cockpit wissen-sync\`, \`Cockpit DB wissen-sync\`, \`Webhook wissen-sync\`.
+
+Was jeder Zugang darf und wie ein Konflikt gelöst wird: \`docs/handbuch/betreuer/wissen.md\` im Modul-Repo.
+
+Die Logik steht in den Code-Knoten „Dateien“ und „Plan“ und wird mit \`npm run vorlage\` aus dem Modul-Repo erzeugt — dort ändern, nicht hier.`;
+
+/** Baut die Vorlage als Text (JSON, zwei Leerzeichen Einzug, Zeilenende am Schluss). */
+export function vorlageBauen() {
+  /** @type {{ name: string, type: string, typeVersion: number, position: [number, number], parameters: Record<string, unknown>, id?: string, credentials?: Record<string, unknown>, executeOnce?: boolean, alwaysOutputData?: boolean, onError?: string, webhookId?: string }[]} */
+  const knoten = [
+    { name: 'Notiz', type: 'n8n-nodes-base.stickyNote', typeVersion: 1, position: [-260, -420], parameters: { content: NOTIZ, width: 620, height: 380 } },
+    { name: 'Alle 5 Minuten', type: 'n8n-nodes-base.scheduleTrigger', typeVersion: 1.2, position: [-200, 0], parameters: { rule: { interval: [{ field: 'minutes', minutesInterval: 5 }] } } },
+    {
+      name: 'Jetzt abgleichen',
+      type: 'n8n-nodes-base.webhook',
+      typeVersion: 2,
+      position: [-200, 200],
+      webhookId: '6f1c2a5e-3b7d-4e8a-9c1f-2d4b6a8e0c13',
+      parameters: { httpMethod: 'POST', path: 'wissen-sync-jetzt', authentication: 'headerAuth', responseMode: 'onReceived', options: {} },
+      credentials: { httpHeaderAuth: { name: 'Webhook wissen-sync' } },
+    },
+    {
+      name: 'Einstellungen',
+      type: 'n8n-nodes-base.set',
+      typeVersion: 3.4,
+      position: [40, 100],
+      parameters: zuweisungen([
+        ['e1', 'forgejoUrl', 'https://forgejo.example'],
+        ['e2', 'repo', 'beispiel/wissen-test'],
+        ['e3', 'zweig', 'main'],
+        ['e4', 'cockpitUrl', 'https://cockpit.example'],
+        ['e5', 'autorEmail', 'wissen-sync@example.invalid'],
+      ]),
+    },
+    {
+      name: 'Forgejo Ordner lesen',
+      type: 'n8n-nodes-base.httpRequest',
+      typeVersion: 4.2,
+      position: [260, 100],
+      parameters: http(`={{ ${E}.forgejoUrl }}/api/v1/repos/{{ ${E}.repo }}/contents/ideen?ref={{ encodeURIComponent(${E}.zweig) }}`, { options: VOLL }),
+      credentials: FORGEJO,
+    },
+    { name: 'Dateien', type: 'n8n-nodes-base.code', typeVersion: 2, position: [480, 100], parameters: { jsCode: codeKnoten('dateien.js', true) } },
+    {
+      name: 'Datei lesen',
+      type: 'n8n-nodes-base.httpRequest',
+      typeVersion: 4.2,
+      position: [700, 100],
+      parameters: http(
+        `={{ ${E}.forgejoUrl + '/api/v1/' + ($json.pfad ? 'repos/' + ${E}.repo + '/contents/' + $json.pfad.split('/').map(encodeURIComponent).join('/') + '?ref=' + encodeURIComponent(${E}.zweig) : 'version') }}`,
+        { options: VOLL },
+      ),
+      credentials: FORGEJO,
+    },
+    {
+      name: 'Ideen lesen',
+      type: 'n8n-nodes-base.postgres',
+      typeVersion: 2.6,
+      position: [920, 100],
+      executeOnce: true,
+      alwaysOutputData: true,
+      parameters: { operation: 'executeQuery', query: lesen('vorlagen/sql/ideen-lesen.sql'), options: {} },
+      credentials: DATENBANK,
+    },
+    {
+      name: 'Erfassungen lesen',
+      type: 'n8n-nodes-base.httpRequest',
+      typeVersion: 4.2,
+      position: [1140, 100],
+      executeOnce: true,
+      parameters: http(`={{ ${E}.cockpitUrl }}/intern/vorgaenge/erfassungen?modul=wissen`),
+      credentials: COCKPIT,
+    },
+    {
+      name: 'Entscheidungen lesen',
+      type: 'n8n-nodes-base.httpRequest',
+      typeVersion: 4.2,
+      position: [1360, 100],
+      executeOnce: true,
+      parameters: http(`={{ ${E}.cockpitUrl }}/intern/vorgaenge/entscheidungen?modul=wissen`),
+      credentials: COCKPIT,
+    },
+    { name: 'Plan', type: 'n8n-nodes-base.code', typeVersion: 2, position: [1580, 100], parameters: { jsCode: codeKnoten('plan.js', true) } },
+    { name: 'Mit Commit?', type: 'n8n-nodes-base.if', typeVersion: 2.2, position: [1800, 100], parameters: wenn('mit-commit', '$json.commit !== null') },
+    {
+      name: 'Forgejo schreiben',
+      type: 'n8n-nodes-base.httpRequest',
+      typeVersion: 4.2,
+      position: [2020, 0],
+      onError: 'continueErrorOutput',
+      parameters: httpPost(`={{ ${E}.forgejoUrl }}/api/v1/repos/{{ ${E}.repo }}/contents`, 'JSON.stringify($json.forgejo)'),
+      credentials: FORGEJO,
+    },
+    {
+      name: 'Idee speichern',
+      type: 'n8n-nodes-base.postgres',
+      typeVersion: 2.6,
+      position: [2240, 100],
+      onError: 'continueErrorOutput',
+      parameters: {
+        operation: 'executeQuery',
+        query: lesen('vorlagen/sql/idee-speichern.sql'),
+        options: { queryReplacement: `={{ JSON.stringify(${PLAN}.upsert) }}`, queryBatching: 'independently' },
+      },
+      credentials: DATENBANK,
+    },
+    { name: 'Mit Quittung?', type: 'n8n-nodes-base.if', typeVersion: 2.2, position: [2460, 100], parameters: wenn('mit-quittung', `${PLAN}.quittung !== null`) },
+    {
+      name: 'Quittieren',
+      type: 'n8n-nodes-base.httpRequest',
+      typeVersion: 4.2,
+      position: [2680, 0],
+      parameters: httpPost(
+        `={{ ${E}.cockpitUrl }}/intern/vorgaenge/erfassungen/{{ ${PLAN}.quittung.erfassung }}/uebernommen?modul=wissen`,
+        `JSON.stringify({ vorgang_id: ${PLAN}.quittung.vorgang_id })`,
+        VOLL,
+      ),
+      credentials: COCKPIT,
+    },
+    { name: 'Ereignisse aufteilen', type: 'n8n-nodes-base.code', typeVersion: 2, position: [2900, 100], parameters: { jsCode: codeKnoten('ereignisse.js', false) } },
+    {
+      name: 'Ereignis senden',
+      type: 'n8n-nodes-base.httpRequest',
+      typeVersion: 4.2,
+      position: [3120, 100],
+      onError: 'continueRegularOutput',
+      parameters: httpPost(`={{ ${E}.cockpitUrl }}/intern/ereignis`, 'JSON.stringify($json.rumpf)'),
+      credentials: COCKPIT,
+    },
+  ];
+  knoten.forEach((k, i) => {
+    k.id = `wissen-sync-${String(i + 1).padStart(2, '0')}`;
+  });
+
+  /** @param {...(string | null)} ziele je Ausgang ein Ziel oder keins */
+  const nach = (...ziele) => ({ main: ziele.map((z) => (z === null ? [] : [{ node: z, type: 'main', index: 0 }])) });
+  const connections = {
+    'Alle 5 Minuten': nach('Einstellungen'),
+    'Jetzt abgleichen': nach('Einstellungen'),
+    Einstellungen: nach('Forgejo Ordner lesen'),
+    'Forgejo Ordner lesen': nach('Dateien'),
+    Dateien: nach('Datei lesen'),
+    'Datei lesen': nach('Ideen lesen'),
+    'Ideen lesen': nach('Erfassungen lesen'),
+    'Erfassungen lesen': nach('Entscheidungen lesen'),
+    'Entscheidungen lesen': nach('Plan'),
+    Plan: nach('Mit Commit?'),
+    'Mit Commit?': nach('Forgejo schreiben', 'Idee speichern'),
+    // Zweiter Ausgang (Fehler, etwa geänderter SHA): Ende für diese Idee, der nächste Lauf plant neu.
+    'Forgejo schreiben': nach('Idee speichern', null),
+    'Idee speichern': nach('Mit Quittung?', null),
+    'Mit Quittung?': nach('Quittieren', 'Ereignisse aufteilen'),
+    Quittieren: nach('Ereignisse aufteilen'),
+    'Ereignisse aufteilen': nach('Ereignis senden'),
+  };
+
+  const workflow = {
+    name: 'Wissen-Abgleich (wissen-sync)',
+    nodes: knoten,
+    connections,
+    settings: { executionOrder: 'v1' },
+    pinData: {},
+    active: false,
+  };
+  return `${JSON.stringify(workflow, null, 2)}\n`;
+}
+
+if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  writeFileSync(VORLAGE_DATEI, vorlageBauen());
+  process.stderr.write(`geschrieben: ${path.relative(WURZEL, VORLAGE_DATEI)}\n`);
+}

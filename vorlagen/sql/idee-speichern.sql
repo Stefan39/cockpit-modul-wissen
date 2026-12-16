@@ -1,4 +1,4 @@
--- n8n-Knoten „Idee speichern“ (Vorlage wissen-sync): ein Upsert aus `planen` als JSON in $1 (oder `null`: nichts zu tun).
+-- n8n-Knoten „Idee speichern“ (Vorlage wissen-sync): ein Upsert aus `planen` als JSON im ersten Parameter (oder `null`: nichts zu tun).
 -- Schreibt nur, wenn sich etwas ändert (sonst bleibt `aktualisiert_am` stehen), und liefert immer genau eine Zeile, damit der
 -- Workflow mit Quittung und Ereignissen weiterläuft. Der Ersteller und der erste Löschzeitpunkt bleiben, wenn sie schon
 -- gesetzt sind. Nie DELETE.

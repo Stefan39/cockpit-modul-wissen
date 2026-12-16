@@ -35,8 +35,9 @@ Achtung und Störung stehen 7 Tage in der Glocke; über Verwaltung → Kanäle l
 Telegram leiten. Kanäle nennen nur die Art der Meldung, nie den Titel der Idee.
 
 **Konflikt:** Wurde eine Datei im Repo geändert und liegt im Cockpit zugleich eine neuere Entscheidung vor, schreibt der
-Assistent nichts und meldet den Konflikt, bis jemand die Datei angleicht. Es geht nichts verloren; nach dem Angleichen läuft
-der Abgleich von selbst weiter.
+Assistent nichts und meldet den Konflikt einmal, bis jemand die Datei angleicht. Es geht nichts verloren; nach dem Angleichen
+läuft der Abgleich von selbst weiter. Angleichen heißt: im Repo den Status auf die Entscheidung setzen, die Änderung im Repo
+zurücknehmen oder die Entscheidung im Cockpit zurücknehmen (Einzelheiten im Handbuch für Betreuer).
 
 ## Widget
 

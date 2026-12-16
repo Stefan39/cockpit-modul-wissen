@@ -473,6 +473,22 @@ describe('planen', () => {
       nichtsZuTun(zweiter);
     });
 
+    it('erledigt im Repo geht vor: eine späte Entscheidung überschreibt done nicht und ist kein Konflikt', () => {
+      const fertig = datei('ideen/suche.md', inhalt.replace('status: open', 'status: done'));
+      const zeileFertig = { ...synchron, status: 'erledigt', blob_sha: fertig.sha };
+      nichtsZuTun(planen(eingabe({ repoDateien: [fertig], ideen: [zeileFertig], entscheidungen: [entscheidung('suche', 'verworfen', 'x')] })));
+      const geaendert = planen(eingabe({ repoDateien: [fertig], ideen: [synchron], entscheidungen: [entscheidung('suche', 'verworfen', 'x')] }));
+      expect(geaendert.konflikte).toEqual([]);
+      expect(geaendert.commits).toEqual([]);
+      expect(geaendert.upserts).toEqual([expect.objectContaining({ status: 'erledigt', blob_sha: fertig.sha })]);
+    });
+
+    it('Sonderzeichen im Titel landen wörtlich im Betreff', () => {
+      const mitDollar = datei('ideen/suche.md', inhalt.replace('title: Suche', () => 'title: "Preis $& $1 %t"'));
+      const plan = planen(eingabe({ repoDateien: [mitDollar], ideen: [{ ...synchron, blob_sha: mitDollar.sha }], entscheidungen: [entscheidung('suche', 'geplant')] }));
+      expect(plan.commits[0]?.nachricht.split('\n')[0]).toBe('wissen(ideen): „Preis $& $1 %t“ geplant');
+    });
+
     it('unbekannte Werte und Entscheidungen zu unbekannten Ideen werden übergangen', () => {
       nichtsZuTun(planen(eingabe({ repoDateien: [repo], ideen: [synchron], entscheidungen: [entscheidung('suche', 'irgendwas'), entscheidung('fremd', 'geplant')] })));
     });
@@ -585,23 +601,19 @@ describe('schritte und forgejoAnfrage', () => {
     ]);
   });
 
-  it('Forgejo: POST für neue Dateien, PUT mit SHA für vorhandene, Autor wissen-sync', () => {
+  it('Forgejo (POST …/contents, mehrere Dateien): create für neue Dateien, update mit SHA für vorhandene, Autor wissen-sync', () => {
     const neu = planen(eingabe({ erfassungen: [erfassung('12', { titel: 'Neu' })] })).commits[0];
     if (neu === undefined) throw new Error('kein Commit');
     const einstellungen = { zweig: 'main', autorEmail: 'wissen-sync@example.invalid' };
     expect(forgejoAnfrage(neu, einstellungen)).toEqual({
-      methode: 'POST',
-      pfad: 'ideen/neu.md',
-      rumpf: {
-        branch: 'main',
-        content: textNachBase64(neu.inhalt),
-        message: neu.nachricht,
-        author: { name: 'wissen-sync', email: 'wissen-sync@example.invalid' },
-        committer: { name: 'wissen-sync', email: 'wissen-sync@example.invalid' },
-      },
+      branch: 'main',
+      message: neu.nachricht,
+      author: { name: 'wissen-sync', email: 'wissen-sync@example.invalid' },
+      committer: { name: 'wissen-sync', email: 'wissen-sync@example.invalid' },
+      files: [{ operation: 'create', path: 'ideen/neu.md', content: textNachBase64(neu.inhalt) }],
     });
     const alt = { ...neu, sha: 'a'.repeat(40) };
-    expect(forgejoAnfrage(alt, einstellungen)).toMatchObject({ methode: 'PUT', rumpf: { sha: 'a'.repeat(40) } });
+    expect(forgejoAnfrage(alt, einstellungen).files).toEqual([{ operation: 'update', path: 'ideen/neu.md', content: textNachBase64(neu.inhalt), sha: 'a'.repeat(40) }]);
   });
 });
 

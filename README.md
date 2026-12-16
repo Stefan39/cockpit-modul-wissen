@@ -1,5 +1,40 @@
 # Cockpit-Modul „Wissen“
 
-Offenes Modul für das [Cockpit](https://github.com/Stefan39/cockpit): Ideen erfassen, entscheiden und mit einem Git-Repo abgleichen.
+Offenes Modul für das [Cockpit](https://github.com/Stefan39/cockpit): Ideen erfassen, über sie entscheiden und sie mit einem
+Git-Repo abgleichen. Eine Idee ist eine Datei `ideen/<slug>.md`; ein Agent gleicht das Repo mit dem Fachschema `wissen` ab, das
+Cockpit zeigt die Ideen als Liste mit Detailseite, nimmt neue entgegen (Eingriff „Erfassen“) und hält Entscheidungen mit
+Begründung fest (Eingriff „Entscheiden“).
 
-Lizenz: Apache-2.0
+Braucht Cockpit **2.1.0** oder neuer.
+
+## Inhalt
+
+| Pfad | Was |
+| --- | --- |
+| `cockpit-modul.yaml` | Modul-Manifest: Menü, Widget, Rechte, Agent, Ereignisse, die Seite (`ansicht`) |
+| `sql/wissen/` | Fachmigrationen des Schemas `wissen` |
+| `sql/cockpit/` | Modul-View und Widget-View |
+| `demo/ideen.sql` | erfundene Ideen für eine Demo-Instanz |
+| `docs/handbuch/benutzer/wissen.md` | Ideen erfassen und entscheiden |
+| `docs/handbuch/admin/wissen.md` | Rechte, Meldungen, Widget |
+| `docs/handbuch/betreuer/wissen.md` | Einrichten, Agentenrolle, welcher Stand gilt, Entwicklung |
+| `test/` | Manifest gegen den Validator des Kerns, Views und Einspielen gegen eine Testdatenbank |
+
+Die n8n-Vorlage für den Abgleich (`vorlagen/`) folgt.
+
+## Entwicklung
+
+```bash
+npm ci
+TEST_DATABASE_URL=postgres://postgres:dev@localhost:5432/wissen_modul_test npm test   # Name muss auf _test enden
+npm run typecheck
+npm run lint
+npm run secretscan
+```
+
+Die Datenbank-Tests brauchen PostgreSQL 16 (etwa den Dev-Stack des Kerns, `docker/compose.dev.yaml`); ohne
+`TEST_DATABASE_URL` werden sie übersprungen.
+
+## Lizenz
+
+Apache-2.0, siehe [LICENSE](LICENSE).

@@ -146,13 +146,26 @@ vortäuschen, weil der Agent solche Zeilen maskiert (`\`) bzw. als eingerücktes
    | `Cockpit DB wissen-sync` | Postgres | die Rolle `wissen_agent` (oben), Datenbank des Cockpits |
    | `Webhook wissen-sync` | Header Auth | ein selbst gewählter Kopf, etwa Name `X-Wissen-Sync`, Wert ein langes Zufallswort; schützt „Jetzt abgleichen“ |
 
-2. **Importieren:** n8n → Workflows → Import from File → `vorlagen/wissen-sync.n8n.json`. Findet n8n einen Zugang nicht
-   über den Namen, in den Knoten mit Warnzeichen den passenden auswählen. Wird die Vorlage ein zweites Mal in dieselbe
+2. **Importieren:** n8n → Workflows → Import from File → `vorlagen/wissen-sync.n8n.json`. **Danach jeden Knoten mit
+   Zugang öffnen und prüfen, dass einer ausgewählt ist.** n8n ordnet die Zugänge beim Import nicht immer über den Namen
+   zu, und gerade bei den HTTP-Knoten fehlt dann oft das Warnzeichen (beobachtet: Postgres und Webhook
+   zugeordnet, die sieben HTTP-Knoten leer). Ohne Zugang endet der Lauf ohne klare Meldung.
+
+   | Knoten | Zugang |
+   | --- | --- |
+   | „Forgejo Ordner lesen“, „Datei lesen“, „Forgejo schreiben“ | `Forgejo wissen-sync` |
+   | „Erfassungen lesen“, „Entscheidungen lesen“, „Quittieren“, „Ereignis senden“ | `Cockpit wissen-sync` |
+   | „Ideen lesen“, „Idee speichern“ | `Cockpit DB wissen-sync` |
+   | „Jetzt abgleichen“ | `Webhook wissen-sync` |
+
+   Wird die Vorlage ein zweites Mal in dieselbe
    n8n-Instanz importiert (zweites Repo), im Knoten „Jetzt abgleichen“ Pfad (`wissen-sync-jetzt`) und Webhook-ID ändern —
    beide müssen je Instanz eindeutig sein.
 3. **Knoten „Einstellungen“** ausfüllen: `forgejoUrl` (ohne `/` am Ende), `repo` als `owner/name`, `zweig`, `cockpitUrl`
    (Domain der Instanz oder `http://cockpit:3000` im selben Docker-Netz), `autorEmail` für die Commits.
-4. **Erster Lauf von Hand** (Execute Workflow), noch nicht aktivieren. Prüfen: jede Datei aus `ideen/` steht in
+4. **Erster Lauf von Hand**, noch nicht aktivieren: unten „Execute workflow“ und als Auslöser „Alle 5 Minuten“ wählen.
+   Nicht das Play-Symbol an einem einzelnen Knoten: das führt nur diesen Knoten aus, und ohne Aufruf wartet „Jetzt
+   abgleichen“ nur auf den Webhook. Prüfen: jede Datei aus `ideen/` steht in
    `wissen.idee` (`SELECT id, pfad, status FROM wissen.idee`) und in der Liste im Cockpit; offene Erfassungen sind Dateien
    geworden und aus dem Kasten „Erfasst, wird übernommen“ verschwunden. Ein zweiter Lauf von Hand tut nichts mehr (keine
    Commits, keine Ereignisse) — das ist der Normalfall.

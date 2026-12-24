@@ -20,7 +20,10 @@ export function knoten() {
     lebende,
   );
   const erfassungen = /** @type {Erfassung[]} */ ($('Erfassungen lesen').first().json.erfassungen ?? []);
-  const entscheidungen = /** @type {Entscheidung[]} */ ($('Entscheidungen lesen').first().json.entscheidungen ?? []);
+  // Nur eine Liste zählt: eine leere setzt übertragene Entscheidungen zurück, eine unlesbare ändert nichts.
+  const gelesen = $('Entscheidungen lesen').first().json.entscheidungen;
+  if (!Array.isArray(gelesen)) throw new Error('wissen-sync gestört: Entscheidungen lesen (Antwort ohne Liste), nichts geändert');
+  const entscheidungen = /** @type {Entscheidung[]} */ (gelesen);
   // Nicht lesbar: ohne Ticketschlüssel weiter, „Aufträge gescheitert?“ beendet den Lauf danach als gestört.
   const antwort = $('Aufträge lesen').first().json;
   const body = /** @type {{ auftraege?: Auftrag[] }} */ (antwort.body ?? {});
@@ -30,6 +33,11 @@ export function knoten() {
   for (const hinweis of plan.hinweise) console.log(`wissen-sync: ${hinweis}`); // eslint-disable-line no-console
   const ziel = { zweig: String(einstellungen.zweig), autorEmail: String(einstellungen.autorEmail) };
   return schritte(plan).map((s) => ({
-    json: { ...s, forgejo: s.commit === null ? null : forgejoAnfrage(s.commit, ziel), upsert_base64: upsertParameter(s.upsert) },
+    json: {
+      ...s,
+      forgejo: s.commit === null ? null : forgejoAnfrage(s.commit, ziel),
+      upsert_base64: upsertParameter(s.upsert),
+      rueckmeldung_base64: upsertParameter(s.rueckmeldung),
+    },
   }));
 }

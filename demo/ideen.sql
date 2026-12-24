@@ -1,5 +1,5 @@
--- Erfundene Ideen für eine Demo-Instanz des Moduls „Wissen“ (keine echten Daten, keine Namen). Nach den Fachmigrationen 0001
--- und 0002 einspielen; `verlauf` hat die Form, die der Agent schreibt (Inhalt des Abschnitts `## Verlauf` ohne Überschrift).
+-- Erfundene Ideen für eine Demo-Instanz des Moduls „Wissen“ (keine echten Daten, keine Namen). Nach der Installation des Moduls
+-- einspielen; `verlauf` hat die Form, die der Agent schreibt (Inhalt des Abschnitts `## Verlauf` ohne Überschrift).
 -- Die Namen in den Einträgen sind erfunden. Entscheidungen gibt es in der Demo nur über das Repo (`status`), weil
 -- eine Entscheidung im Cockpit ein Konto braucht.
 INSERT INTO wissen.idee (id, pfad, titel, beschreibung, bereich, status, verlauf, erstellt_am, aktualisiert_am)

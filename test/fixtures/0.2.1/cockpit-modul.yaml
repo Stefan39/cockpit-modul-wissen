@@ -1,0 +1,109 @@
+# yaml-language-server: $schema=node_modules/@stefan39/cockpit/schema/cockpit-modul.schema.json
+#
+# Modul „Wissen“ (COPI-260): Ideen im Cockpit erfassen und über sie entscheiden. Die Ideen liegen als Dateien
+# `ideen/<slug>.md` in einem Git-Repo; der Agent `wissen-sync` gleicht sie mit dem Fachschema `wissen` ab
+# (`sql/wissen/`), die Views in `sql/cockpit/` zeigen sie im Cockpit. Was ein Mensch erfasst oder entscheidet, steht im
+# Cockpit (`cockpit.erfassung`, `cockpit.entscheidung`, `cockpit.auftrag`), nie in `wissen.*`. Felder: Modul-Manifest und Modul-Vertrag im Kern.
+manifest: 1
+kennung: wissen
+name: Wissen
+version: 0.2.1
+lizenz: Apache-2.0
+herausgeber: "Stefan Jacomeit"
+quelle: "git+https://github.com/Stefan39/cockpit-modul-wissen.git"
+kern: ">=2.6.0"
+art: fach
+gruppe:
+  kennung: wissen
+  name: Wissen
+menue:
+  - kennung: ideen
+    text: Ideen
+    pfad: /module/wissen
+widgets:
+  - kennung: offen
+    titel: Ideen warten auf Entscheidung
+    groessen:
+      min: 2x1
+      standard: 2x1
+    recht: ideen_entscheiden
+    quelle:
+      view: v_modul_wissen_widget_offen
+einstellungen: []
+rechte:
+  - kennung: ideen_erfassen
+    name: Ideen erfassen
+    beschreibung: Darf im Cockpit neue Ideen erfassen.
+  - kennung: ideen_entscheiden
+    name: Über Ideen entscheiden
+    beschreibung: Darf Ideen planen, als nicht ausgereift zurückgeben oder verwerfen und Entscheidungen zurücknehmen.
+  - kennung: ticket_erzeugen
+    name: Ticket erzeugen
+    beschreibung: Darf an einer geplanten Idee ein Ticket beim Modul Tickets beauftragen und den Auftrag zurückziehen.
+agenten:
+  - kennung: wissen-sync
+    name: Wissen-Abgleich
+    zweck: Gleicht die Ideen im Git-Repo mit dem Fachschema wissen ab, übernimmt Erfassungen und schreibt Entscheidungen und Ticketschlüssel zurück.
+    vorlagen:
+      - vorlagen/wissen-sync.n8n.json
+ereignisse:
+  - kennung: idee-neu
+    name: Neue Idee wartet auf Entscheidung
+    schwere: achtung
+    recht: ideen_entscheiden
+  - kennung: idee-zurueck
+    name: Idee zur Überarbeitung zurück
+    schwere: achtung
+  - kennung: konflikt
+    name: Konflikt im Abgleich der Ideen
+    schwere: stoerung
+ansicht:
+  kennung: wissen
+  art: fach
+  menuename: Ideen
+  ansicht: liste-detail
+  view: v_modul_wissen_idee
+  spalten:
+    - { name: titel, label: "Titel" }
+    - { name: bereich, label: "Bereich" }
+    - { name: status, label: "Status" }
+    - { name: stand, label: "Stand" }
+    - { name: beschreibung, label: "Beschreibung", format: langtext, formatierung: einfach }
+    - { name: verlauf, label: "Verlauf im Repo", format: langtext, formatierung: einfach }
+    - { name: ticket, label: "Ticket", format: link, domains: [atlassian.net] }
+    - { name: pfad, label: "Datei im Repo" }
+    - { name: erstellt_am, label: "Erstellt", format: zeitpunkt }
+    - { name: aktualisiert_am, label: "Zuletzt geändert", format: zeitpunkt }
+  filter: [stand, bereich]
+  rollen: [betriebs_admin, betrieb_mitarbeiter]
+  eingriffe: [erfassen, entscheiden, beauftragen]
+  fach: { schema: wissen, mindestens: 2 }
+  agent: wissen-sync
+  statuswoerter: { rot: "Offen", gelb: "Nicht ausgereift", gruen: "Entschieden" }
+  erfassen:
+    titel: "Neue Idee"
+    knopf: "Idee erfassen"
+    recht: ideen_erfassen
+    felder:
+      - { name: titel, label: "Titel", typ: text }
+      - { name: beschreibung, label: "Beschreibung", typ: langtext }
+      - { name: bereich, label: "Bereich", typ: auswahl, werte: [Produkt, Betrieb, Vertrieb, Technik, Sonstiges] }
+  entscheidung:
+    titel: "Entscheidung"
+    hinweis: "„Planen“ nimmt die Idee auf. „Nicht ausgereift“ gibt sie dem Ersteller zur Überarbeitung im Repo zurück, danach wird erneut entschieden. „Verwerfen“ beendet sie. Begründungen stehen im Verlauf. Ist die Idee im Repo erledigt, hat eine Entscheidung keine Wirkung."
+    aufgabe: true
+    recht: ideen_entscheiden
+    optionen:
+      - { wert: geplant, label: "Planen", kurz: "Geplant", primaer: true, wenn: [offen, nicht_ausgereift] }
+      - { wert: nicht_ausgereift, label: "Nicht ausgereift – zur Überarbeitung", kurz: "Nicht ausgereift", wenn: [offen, nicht_ausgereift], begruendung: pflicht }
+      - { wert: verworfen, label: "Verwerfen", kurz: "Verworfen", wenn: [offen, nicht_ausgereift], begruendung: pflicht }
+  auftraege:
+    - kennung: ticket
+      an: tickets.ticket
+      label: "Ticket erzeugen"
+      hinweis: "Das Modul Tickets legt das Ticket an, meist innerhalb weniger Minuten. Danach steht der Link hier."
+      recht: ticket_erzeugen
+      wenn: { spalte: stand, werte: [Geplant] }
+      titel: titel
+      beschreibung: beschreibung
+      domains: [atlassian.net]

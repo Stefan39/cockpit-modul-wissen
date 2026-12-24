@@ -2,16 +2,18 @@
 #
 # Modul „Wissen“ (COPI-260): Ideen im Cockpit erfassen und über sie entscheiden. Die Ideen liegen als Dateien
 # `ideen/<slug>.md` in einem Git-Repo; der Agent `wissen-sync` gleicht sie mit dem Fachschema `wissen` ab
-# (`sql/wissen/`), die Views in `sql/cockpit/` zeigen sie im Cockpit. Was ein Mensch erfasst oder entscheidet, steht im
-# Cockpit (`cockpit.erfassung`, `cockpit.entscheidung`, `cockpit.auftrag`), nie in `wissen.*`. Felder: Modul-Manifest und Modul-Vertrag im Kern.
+# (`sql/wissen/`), die Views in `sql/views/` zeigen sie im Cockpit. Was ein Mensch erfasst oder entscheidet, steht zuerst im
+# Cockpit (`cockpit.erfassung`, `cockpit.entscheidung`, `cockpit.auftrag`); der Agent überträgt es ins Fachschema, denn die
+# Views eines installierten Moduls lesen nur dort. Felder: Modul-Manifest und Modul-Vertrag im Kern.
+# Der Installer (ab Cockpit 2.8) holt das Paket über den Tag `v<version>`.
 manifest: 1
 kennung: wissen
 name: Wissen
-version: 0.2.1
+version: 0.3.0
 lizenz: Apache-2.0
 herausgeber: "Stefan Jacomeit"
 quelle: "git+https://github.com/Stefan39/cockpit-modul-wissen.git"
-kern: ">=2.6.0"
+kern: ">=2.8.0"
 art: fach
 gruppe:
   kennung: wissen
@@ -44,6 +46,8 @@ agenten:
   - kennung: wissen-sync
     name: Wissen-Abgleich
     zweck: Gleicht die Ideen im Git-Repo mit dem Fachschema wissen ab, übernimmt Erfassungen und schreibt Entscheidungen und Ticketschlüssel zurück.
+    # Der Installer legt die Rolle `wissen_agent` an und führt `sql/rechte.sql` aus.
+    datenbank: true
     vorlagen:
       - vorlagen/wissen-sync.n8n.json
 ereignisse:
@@ -77,7 +81,7 @@ ansicht:
   filter: [stand, bereich]
   rollen: [betriebs_admin, betrieb_mitarbeiter]
   eingriffe: [erfassen, entscheiden, beauftragen]
-  fach: { schema: wissen, mindestens: 2 }
+  fach: { schema: wissen, mindestens: 3 }
   agent: wissen-sync
   statuswoerter: { rot: "Offen", gelb: "Nicht ausgereift", gruen: "Entschieden" }
   erfassen:
@@ -90,7 +94,7 @@ ansicht:
       - { name: bereich, label: "Bereich", typ: auswahl, werte: [Produkt, Betrieb, Vertrieb, Technik, Sonstiges] }
   entscheidung:
     titel: "Entscheidung"
-    hinweis: "„Planen“ nimmt die Idee auf. „Nicht ausgereift“ gibt sie dem Ersteller zur Überarbeitung im Repo zurück, danach wird erneut entschieden. „Verwerfen“ beendet sie. Begründungen stehen im Verlauf. Ist die Idee im Repo erledigt, hat eine Entscheidung keine Wirkung."
+    hinweis: "„Planen“ nimmt die Idee auf, „Nicht ausgereift“ gibt sie dem Ersteller zum Überarbeiten im Repo zurück (danach wird neu entschieden), „Verwerfen“ beendet sie. Begründungen stehen im Verlauf. Ist die Idee im Repo erledigt, wirkt keine Entscheidung. Die Liste zieht in rund 5 Minuten nach."
     aufgabe: true
     recht: ideen_entscheiden
     optionen:

@@ -1012,3 +1012,44 @@ function zeile(id: string, pfad: string, extra: Partial<IdeeZeile> & { geloescht
     ...rest,
   };
 }
+
+describe('Rückmeldung an das Fachschema', () => {
+  const inhalt = ideeText({ title: 'Suche', status: 'planned' });
+  const zeile = (teil: Partial<IdeeZeile> = {}): IdeeZeile => {
+    const [upsert] = planen(eingabe({ repoDateien: [datei('ideen/suche.md', inhalt)] })).upserts;
+    if (upsert === undefined) throw new Error('kein Upsert');
+    return { ...upsert, ...teil };
+  };
+  const auftrag = (teil: Partial<Auftrag>): Auftrag => ({
+    id: '1', vorgang_id: 'suche', faehigkeit: 'ticket', schluessel: 'ABC-1', url: 'https://beispiel.atlassian.net/browse/ABC-1', erledigt_am: JETZT, ...teil,
+  });
+
+  it('nimmt den jüngsten https-Link des Auftrags „Ticket“, andere Fähigkeiten und Adressen nicht', () => {
+    const auftraege = [
+      auftrag({ faehigkeit: 'anderes', url: 'https://x.example/falsch' }),
+      auftrag({ url: 'http://x.example/falsch' }),
+      auftrag({ url: `https://x.example/${'x'.repeat(2000)}` }),
+      auftrag({ url: 'https://x.example/neu' }),
+      auftrag({ url: 'https://x.example/alt' }),
+    ];
+    const plan = planen(eingabe({ repoDateien: [datei('ideen/suche.md', inhalt)], ideen: [zeile()], auftraege }));
+    expect(plan.rueckmeldungen).toEqual([{ id: 'suche', entscheidung: null, entschieden_am: null, ticket_url: 'https://x.example/neu' }]);
+  });
+
+  it('auch für gelöschte Zeilen; ein unbekannter Wert leert die Entscheidung; Gleiches wird nicht noch einmal geschrieben', () => {
+    const weg = zeile({ geloescht_am: JETZT, geloescht_von: 'wissen-sync', entscheidung: 'geplant', entschieden_am: '2026-12-16T09:30:00.000Z' });
+    expect(planen(eingabe({ ideen: [weg], entscheidungen: [entscheidung('suche', 'geplant')] })).rueckmeldungen).toEqual([]);
+    expect(planen(eingabe({ ideen: [weg], entscheidungen: [entscheidung('suche', 'unbekannt')] })).rueckmeldungen).toEqual([
+      { id: 'suche', entscheidung: null, entschieden_am: null, ticket_url: null },
+    ]);
+  });
+
+  it('nur das Übertragen einer Entscheidung ist „still“, eine Rücknahme im Repo nicht', () => {
+    const start = eingabe({ repoDateien: [datei('ideen/suche.md', inhalt)], ideen: [zeile()], entscheidungen: [entscheidung('suche', 'verworfen')] });
+    const erster = planen(start);
+    expect(erster.upserts.map((u) => u.still)).toEqual([true]);
+    const zurueck = planen({ ...anwenden(start, erster), entscheidungen: [] });
+    expect(zurueck.commits).toHaveLength(1);
+    expect(zurueck.upserts.map((u) => u.still)).toEqual([undefined]);
+  });
+});

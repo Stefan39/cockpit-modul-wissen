@@ -1,10 +1,10 @@
 -- Modul „Wissen“, Fachmigration 0001 (COPI-260): die Ideen, wie sie der Agent `wissen-sync` aus dem Git-Repo abgleicht.
 -- Eine Idee ist eine Datei `ideen/<slug>.md`; eine Zeile hier ist ihr Stand beim letzten Abgleich. Die Views in
--- `sql/cockpit/` lesen daraus.
+-- `sql/views/` lesen daraus.
 --
--- **Wer schreibt:** nur der Agent (eigene Rolle mit Schreibrecht auf `wissen`, siehe Handbuch Betreuer). Was ein Mensch im
--- Cockpit erfasst oder entscheidet, steht in `cockpit.erfassung` und `cockpit.entscheidung`, nie hier — das Cockpit schreibt
--- keine Fachtabellen. Die Rolle `cockpit` bekommt nur Leserechte.
+-- **Wer schreibt:** nur der Agent (Rolle `wissen_agent`, Rechte in `sql/rechte.sql`). Was ein Mensch im Cockpit erfasst oder
+-- entscheidet, steht in `cockpit.erfassung` und `cockpit.entscheidung`; das Cockpit schreibt keine Fachtabellen. Der Agent holt
+-- Entscheidungen über die Agenten-API ab und überträgt sie hierher (0003).
 --
 -- **Status** ist der Stand aus dem Repo (Frontmatter `status`, englisch dort, hier deutsch abgebildet): `offen`, `geplant`,
 -- `nicht_ausgereift`, `verworfen`, `erledigt`. Was davon im Cockpit gilt, entscheidet die View (geltende Entscheidung geht vor,
@@ -12,11 +12,8 @@
 --
 -- **Nie löschen:** Ist die Datei im Repo verschwunden, markiert der Agent die Zeile (`geloescht_am`, `geloescht_von`).
 --
--- Voraussetzung: die Rolle `cockpit` (die des Cockpits, `docs/installation.md` im Kern). Fehlt sie, scheitert die Datei am GRANT
--- und rollt ganz zurück.
+-- Das Schema `wissen` gibt es schon: der Installer des Kerns legt es an und führt die Datei als `wissen_modul` aus.
 BEGIN;
-
-CREATE SCHEMA IF NOT EXISTS wissen;
 
 CREATE OR REPLACE FUNCTION wissen.nie_loeschen()
 RETURNS trigger
@@ -85,10 +82,6 @@ CREATE INDEX idee_aktualisiert ON wissen.idee (aktualisiert_am DESC) WHERE geloe
 
 CREATE TRIGGER idee_nie_loeschen BEFORE DELETE ON wissen.idee
     FOR EACH ROW EXECUTE FUNCTION wissen.nie_loeschen();
-
--- Die Rolle des Cockpits liest, schreibt nie (die Views gehören ihr und lesen mit ihren Rechten).
-GRANT USAGE ON SCHEMA wissen TO cockpit;
-GRANT SELECT ON wissen.idee, wissen._migration TO cockpit;
 
 INSERT INTO wissen._migration (version, herkunft)
 VALUES (1, coalesce(nullif(current_setting('fach.herkunft', true), ''), 'unbekannt'));

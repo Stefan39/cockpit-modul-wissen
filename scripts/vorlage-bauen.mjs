@@ -89,7 +89,7 @@ function zuweisungen(felder) {
 
 const NOTIZ = `## Wissen-Abgleich (wissen-sync)
 
-Gleicht \`ideen/*.md\` im Forgejo-Repo mit dem Cockpit-Modul „Wissen“ ab: alle 5 Minuten und per POST auf den Webhook „Jetzt abgleichen“. Schlüssel erzeugter Tickets landen im Frontmatter \`tickets\`.
+Gleicht \`ideen/*.md\` im Forgejo-Repo mit dem Cockpit-Modul „Wissen“ (ab 0.3.0) ab: alle 5 Minuten und per POST auf den Webhook „Jetzt abgleichen“. Schlüssel erzeugter Tickets landen im Frontmatter \`tickets\`.
 
 **Vor dem Aktivieren:**
 1. Knoten „Einstellungen“: Adressen von Forgejo und Cockpit, Repo \`owner/name\`, Zweig, E-Mail des Commit-Autors.
@@ -203,6 +203,20 @@ export function vorlageBauen() {
       },
     },
     { name: 'Plan', type: 'n8n-nodes-base.code', typeVersion: 2, position: [1800, 100], parameters: { jsCode: codeKnoten('plan.js', true) } },
+    // Über „Mit Commit?“: n8n arbeitet den oberen Zweig zuerst ab. Entscheidungen und Ticket-Links stehen also in der
+    // Datenbank, auch wenn danach ein Commit oder das Speichern einer Idee scheitert. Ohne `onError`: ein Fehler beendet den Lauf.
+    {
+      name: 'Rückmeldung speichern',
+      type: 'n8n-nodes-base.postgres',
+      typeVersion: 2.6,
+      position: [2020, -160],
+      parameters: {
+        operation: 'executeQuery',
+        query: lesen('vorlagen/sql/rueckmeldung-speichern.sql'),
+        options: { queryReplacement: '={{ $json.rueckmeldung_base64 }}', queryBatching: 'independently' },
+      },
+      credentials: DATENBANK,
+    },
     { name: 'Mit Commit?', type: 'n8n-nodes-base.if', typeVersion: 2.2, position: [2020, 100], parameters: wenn('mit-commit', '$json.commit !== null') },
     {
       name: 'Forgejo schreiben',
@@ -280,7 +294,7 @@ export function vorlageBauen() {
     'Entscheidungen lesen': nach('Aufträge lesen'),
     'Aufträge lesen': { main: [[{ node: 'Plan', type: 'main', index: 0 }, { node: 'Aufträge gescheitert?', type: 'main', index: 0 }]] },
     'Aufträge gescheitert?': nach('Aufträge gestört', null),
-    Plan: nach('Mit Commit?'),
+    Plan: { main: [[{ node: 'Rückmeldung speichern', type: 'main', index: 0 }, { node: 'Mit Commit?', type: 'main', index: 0 }]] },
     'Mit Commit?': nach('Forgejo schreiben', 'Idee speichern'),
     // Zweiter Ausgang (Fehler, etwa geänderter SHA): Ende für diese Idee, der nächste Lauf plant neu.
     'Forgejo schreiben': nach('Idee speichern', null),

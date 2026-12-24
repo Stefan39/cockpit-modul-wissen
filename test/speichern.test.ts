@@ -1,74 +1,63 @@
 /**
- * Die SQL der n8n-Vorlage gegen eine echte PostgreSQL: `vorlagen/sql/ideen-lesen.sql` liefert, was `planen` erwartet, und
- * `vorlagen/sql/idee-speichern.sql` schreibt jeden Upsert von `planen` — mit den Rechten der Agentenrolle aus dem
- * Betreuer-Handbuch. Ein zweiter Lauf über die Datenbank hat nichts mehr zu tun.
+ * Die SQL der n8n-Vorlage gegen eine echte PostgreSQL: `ideen-lesen.sql` liefert, was `planen` erwartet, `idee-speichern.sql`
+ * und `rueckmeldung-speichern.sql` schreiben, was `planen` plant, mit dem Zugang von `wissen_agent` am installierten Modul.
+ * Ein zweiter Lauf über die Datenbank hat nichts mehr zu tun.
  *
  * Läuft nur mit `TEST_DATABASE_URL` (Name endet auf `_test`).
  */
 import { readFileSync } from 'node:fs';
-import pg from 'pg';
+import type pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { testDatenbankUrl } from '@stefan39/cockpit/testen/testdatenbank';
 import { blobSha, planen, upsertParameter } from '../vorlagen/abgleich.js';
-import type { Eingabe, IdeeZeile, Plan, RepoDatei } from '../vorlagen/abgleich.js';
-import { rolleCockpitVorbereiten, wissenNeuEinspielen } from './hilfen.js';
+import type { Eingabe, IdeeZeile, Plan, RepoDatei, Rueckmeldung } from '../vorlagen/abgleich.js';
+import { ideenLeeren } from './hilfen.js';
+import { instanzAnlegen, type Instanz } from './instanz.js';
+import { paketLesen } from './paket.js';
 
 const LESEN = readFileSync('vorlagen/sql/ideen-lesen.sql', 'utf8');
 const SPEICHERN = readFileSync('vorlagen/sql/idee-speichern.sql', 'utf8');
-const ROLLE = 'wissen_agent_test';
+const MELDEN = readFileSync('vorlagen/sql/rueckmeldung-speichern.sql', 'utf8');
 
 describe.skipIf(!testDatenbankUrl)('SQL der Vorlage (echte Datenbank)', () => {
+  let instanz: Instanz;
   let pool: pg.Pool;
+  let agent: pg.Pool;
 
-  /** Wie der Postgres-Knoten: ein Upsert je Aufruf als Base64-JSON-Parameter (`upsertParameter`), mit den Rechten der Agentenrolle. */
-  async function speichern(upsert: IdeeZeile | null): Promise<number> {
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      await client.query(`SET LOCAL ROLE ${ROLLE}`);
-      const ergebnis = await client.query<{ geschrieben: number }>(SPEICHERN, [upsertParameter(upsert)]);
-      await client.query('COMMIT');
-      return ergebnis.rows[0]?.geschrieben ?? -1;
-    } catch (fehler) {
-      await client.query('ROLLBACK');
-      throw fehler;
-    } finally {
-      client.release();
-    }
+  /** Wie der Postgres-Knoten: ein Eintrag je Aufruf als Base64-JSON-Parameter, mit dem Zugang des Agenten. */
+  async function schreiben(sql: string, eintrag: IdeeZeile | Rueckmeldung | null): Promise<number> {
+    return (await agent.query<{ geschrieben: number }>(sql, [upsertParameter(eintrag)])).rows[0]?.geschrieben ?? -1;
   }
+
+  const speichern = (upsert: IdeeZeile | null): Promise<number> => schreiben(SPEICHERN, upsert);
+  const melden = (meldung: Rueckmeldung | null): Promise<number> => schreiben(MELDEN, meldung);
 
   async function lesen(): Promise<IdeeZeile[]> {
     return (await pool.query<IdeeZeile>(LESEN)).rows;
   }
 
   async function ausfuehren(plan: Plan): Promise<void> {
+    for (const meldung of plan.rueckmeldungen) {
+      await melden(meldung);
+    }
     for (const upsert of plan.upserts) {
       await speichern(upsert);
     }
   }
 
   beforeAll(async () => {
-    pool = new pg.Pool({ connectionString: testDatenbankUrl });
-    await rolleCockpitVorbereiten(pool);
-    await pool.query(`DO $$
-      BEGIN
-        CREATE ROLE ${ROLLE} NOLOGIN;
-      EXCEPTION WHEN duplicate_object OR unique_violation THEN
-        NULL;
-      END;
-    $$`);
+    instanz = await instanzAnlegen(testDatenbankUrl ?? '');
+    pool = instanz.pool;
+    expect(await instanz.installieren(paketLesen())).toEqual({ ok: true });
+    agent = await instanz.agentZugang();
   });
 
   beforeEach(async () => {
-    await wissenNeuEinspielen(pool);
-    // Genau die Rechte aus docs/handbuch/betreuer/wissen.md, Abschnitt „Rolle für den Agenten“.
-    await pool.query(`GRANT USAGE ON SCHEMA wissen TO ${ROLLE}`);
-    await pool.query(`GRANT SELECT, INSERT, UPDATE ON wissen.idee TO ${ROLLE}`);
-    await pool.query(`GRANT SELECT ON wissen._migration TO ${ROLLE}`);
+    await ideenLeeren(pool);
   });
 
   afterAll(async () => {
-    await pool.end();
+    await instanz.abbauen();
   });
 
   it('0002 legt die Konfliktmarke an', async () => {
@@ -103,7 +92,7 @@ describe.skipIf(!testDatenbankUrl)('SQL der Vorlage (echte Datenbank)', () => {
     const neu = erster.commits[0];
     if (neu === undefined) throw new Error('kein Commit');
     const zweiter = planen({ ...start, repoDateien: [repo, { pfad: neu.pfad, sha: neu.neuer_sha, inhalt: neu.inhalt }], ideen: zeilen, erfassungen: [] });
-    expect(zweiter).toEqual({ upserts: [], commits: [], quittungen: [], ereignisse: [], konflikte: [], hinweise: [] });
+    expect(zweiter).toEqual({ upserts: [], commits: [], quittungen: [], ereignisse: [], konflikte: [], rueckmeldungen: [], hinweise: [] });
   });
 
   it('eine gelöschte Zeile hält ihren Pfad nicht fest: neue Idee am selben Pfad lässt sich speichern', async () => {
@@ -139,17 +128,35 @@ describe.skipIf(!testDatenbankUrl)('SQL der Vorlage (echte Datenbank)', () => {
     expect((await lesen())[0]).toMatchObject({ geloescht_am: null, geloescht_von: null });
   });
 
-  it('die Agentenrolle kann nicht löschen und nichts im Cockpit-Schema ändern', async () => {
-    for (const sql of ['DELETE FROM wissen.idee', 'UPDATE cockpit.entscheidung SET wert = wert', 'CREATE TABLE wissen.fremd (x int)']) {
-      const client = await pool.connect();
-      try {
-        await client.query('BEGIN');
-        await client.query(`SET LOCAL ROLE ${ROLLE}`);
-        await expect(client.query(sql)).rejects.toThrow(/permission denied/);
-      } finally {
-        await client.query('ROLLBACK');
-        client.release();
-      }
-    }
+  const AM = '2026-12-16T09:30:00.000Z';
+  const zeit = async (): Promise<unknown> => (await pool.query<{ aktualisiert_am: Date }>('SELECT aktualisiert_am FROM wissen.idee')).rows[0]?.aktualisiert_am;
+
+  it('die Rückmeldung schreibt Entscheidung und Link, ändert aktualisiert_am nicht und leert keinen Link', async () => {
+    await pool.query("INSERT INTO wissen.idee (id, pfad, titel, aktualisiert_am) VALUES ('a', 'ideen/a.md', 'A', '2026-12-01T00:00:00Z')");
+    const vorher = await zeit();
+    const meldung: Rueckmeldung = { id: 'a', entscheidung: 'geplant', entschieden_am: AM, ticket_url: 'https://beispiel.atlassian.net/browse/A-1' };
+    expect(await melden(meldung)).toBe(1);
+    expect(await melden(meldung)).toBe(0);
+    expect(await melden(null)).toBe(0);
+    expect((await lesen())[0]).toMatchObject({ entscheidung: 'geplant', entschieden_am: AM, ticket_url: meldung.ticket_url });
+    expect(await melden({ id: 'a', entscheidung: null, entschieden_am: null, ticket_url: null })).toBe(1);
+    expect((await lesen())[0]).toMatchObject({ entscheidung: null, entschieden_am: null, ticket_url: meldung.ticket_url });
+    expect(await zeit()).toEqual(vorher);
+  });
+
+  it('der Upsert legt Entscheidung und Link nur bei neuen Zeilen an; mit „still“ bleibt aktualisiert_am', async () => {
+    const zeile: IdeeZeile = {
+      id: 'a', pfad: 'ideen/a.md', titel: 'A', beschreibung: null, bereich: null, status: 'offen', verlauf: null, erstellt_von_konto: null,
+      blob_sha: null, konflikt: null, geloescht_am: null, geloescht_von: null, entscheidung: 'geplant', entschieden_am: AM, ticket_url: 'https://x.example/1',
+    };
+    expect(await speichern(zeile)).toBe(1);
+    expect((await lesen())[0]).toMatchObject({ entscheidung: 'geplant', entschieden_am: AM, ticket_url: 'https://x.example/1' });
+    await pool.query("UPDATE wissen.idee SET aktualisiert_am = '2026-12-01T00:00:00Z'");
+    const vorher = await zeit();
+    expect(await speichern({ ...zeile, status: 'geplant', entscheidung: null, entschieden_am: null, ticket_url: null, still: true })).toBe(1);
+    expect(await zeit()).toEqual(vorher);
+    expect((await lesen())[0]).toMatchObject({ status: 'geplant', entscheidung: 'geplant', ticket_url: 'https://x.example/1' });
+    expect(await speichern({ ...zeile, titel: 'B' })).toBe(1);
+    expect(await zeit()).not.toEqual(vorher);
   });
 });

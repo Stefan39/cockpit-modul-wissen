@@ -5,7 +5,7 @@
  * Läuft nur mit `TEST_DATABASE_URL` (Name endet auf `_test`).
  */
 import { readFileSync } from 'node:fs';
-import type pg from 'pg';
+import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { agentTokenErzeugen } from '@stefan39/cockpit/intern/agent-token';
 import { gebundeneZugaenge } from '@stefan39/cockpit/intern/token-speicher';
@@ -55,7 +55,7 @@ describe.skipIf(!testDatenbankUrl)('Update, Einstellung und Token (echte Datenba
   }
 
   /** Ein Lauf mit diesem Token; `gesehen` sammelt die Antworten der Agenten-API je Knoten. */
-  async function lauf(vorlage: Workflow, agent: pg.Pool, token: string, gesehen: Map<string, number[]> = new Map()): Promise<void> {
+  async function lauf(vorlage: Workflow, agent: pg.Pool | pg.Client, token: string, gesehen: Map<string, number[]> = new Map()): Promise<void> {
     const api = async (anfrage: Anfrage) => {
       const gelesen = await agentenApi(instanz, token, anfrage);
       gesehen.set(anfrage.knoten, [...(gesehen.get(anfrage.knoten) ?? []), gelesen.statusCode]);
@@ -77,7 +77,7 @@ describe.skipIf(!testDatenbankUrl)('Update, Einstellung und Token (echte Datenba
       await lauf(ALTE_VORLAGE, agent, token);
       await entscheiden(pool, 'geplant', 'geplant');
       await entscheiden(pool, 'unreif', 'nicht_ausgereift');
-      await entscheiden(pool, 'verworfen', 'verworfen');
+      await entscheiden(pool, 'verworfen', 'verworfen', 'Passt nicht zu uns.');
       await lauf(ALTE_VORLAGE, agent, token);
       await auftrag(pool, 'geplant', { schluessel: 'ABC-7' });
       await lauf(ALTE_VORLAGE, agent, token);
@@ -89,6 +89,7 @@ describe.skipIf(!testDatenbankUrl)('Update, Einstellung und Token (echte Datenba
       const abfragen = [
         'SELECT * FROM wissen.idee ORDER BY id',
         'SELECT * FROM cockpit.entscheidung ORDER BY id',
+        'SELECT * FROM cockpit.entscheidung_begruendung ORDER BY entscheidung_id',
         'SELECT * FROM cockpit.auftrag ORDER BY id',
         'SELECT * FROM cockpit.erfassung ORDER BY id',
         'SELECT * FROM wissen._migration ORDER BY version',
@@ -115,8 +116,15 @@ describe.skipIf(!testDatenbankUrl)('Update, Einstellung und Token (echte Datenba
       expect(await zeilen()).toEqual(vorher);
       expect((await pool.query('SELECT paket_version FROM cockpit.modul WHERE kennung = $1 AND aktiv', [KENNUNG])).rows).toEqual([{ paket_version: '0.4.0' }]);
       expect((await seite(instanz, '/module/wissen/geplant')).html).toContain(`href="${LINK}"`);
-      // Passwort und Token gelten weiter.
-      await lauf(NEU, agent, token);
+      // Passwort und Token gelten weiter. Eine neue Verbindung: der Pool könnte noch eine von vor dem Update halten.
+      const frisch = new pg.Client({ connectionString: agent.options.connectionString });
+      await frisch.connect();
+      try {
+        expect((await frisch.query('SELECT current_user AS rolle')).rows).toEqual([{ rolle: 'wissen_agent' }]);
+        await lauf(NEU, frisch, token);
+      } finally {
+        await frisch.end();
+      }
       expect(await zeilen()).toEqual(vorher);
       expect([...dateien]).toEqual(repo);
     });
@@ -132,6 +140,7 @@ describe.skipIf(!testDatenbankUrl)('Update, Einstellung und Token (echte Datenba
       expect((await seite(instanz, `${basis}/vorlage/1`)).html).toBe(readFileSync(VORLAGE_DATEI, 'utf8'));
     });
 
+    // Ändert sich die Vorlage, entfallen dieser Test und im Betreuer-Handbuch „Sie importieren nichts neu“ gemeinsam.
     it('braucht keinen neuen Import: die Vorlage ist Byte für Byte die von 0.3.0', () => {
       expect(readFileSync(VORLAGE_DATEI, 'utf8')).toBe(readFileSync(`${ALT}/vorlagen/wissen-sync.n8n.json`, 'utf8'));
     });

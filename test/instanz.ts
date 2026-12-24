@@ -142,6 +142,8 @@ export async function instanzAnlegen(url: string): Promise<Instanz> {
   async function zuruecksetzen(): Promise<void> {
     // Entscheidungen, Aufträge und Erfassungen lassen sich nicht löschen (Trigger); `TRUNCATE` geht daran vorbei, nur in der Testdatenbank.
     await pool.query('TRUNCATE cockpit.entscheidung, cockpit.auftrag, cockpit.erfassung CASCADE');
+    // Gespeicherte Einstellungen werden nur angehängt.
+    await pool.query('TRUNCATE cockpit.modul_einstellung');
     await pool.query('DELETE FROM cockpit.eingriff');
     await pool.query('DELETE FROM cockpit.modul_pruefung');
     await pool.query('DELETE FROM cockpit.modul WHERE kennung = $1', [KENNUNG]);

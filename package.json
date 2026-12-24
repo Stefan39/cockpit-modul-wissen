@@ -1,6 +1,6 @@
 {
   "name": "cockpit-modul-wissen",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Offenes Cockpit-Modul „Wissen“: Ideen erfassen, entscheiden und mit einem Git-Repo abgleichen.",
   "license": "Apache-2.0",

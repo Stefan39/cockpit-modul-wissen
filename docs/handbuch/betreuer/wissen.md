@@ -105,12 +105,17 @@ steht im Log.
 
 Danach: Rechte an Mitarbeiter vergeben (Handbuch Admin), auf der Betreiber-Instanz die Betreuer-Freigabe setzen.
 
+## Umstieg von 0.2.0 auf 0.2.1
+
+Nur der Workflow ändert sich: Ein Datenbankfehler beim Speichern beendet den Lauf jetzt sichtbar als Fehler, und die Meldung
+„Neue Idee“ wird nachgeholt. Das Manifest 0.2.1 einspielen (Schritt 4), dann den Workflow tauschen wie in Schritt 3 unten.
+
 ## Umstieg von 0.1.0
 
 Keine neue Fachmigration, keine neuen Rechte für `wissen_agent`, derselbe Token. In dieser Reihenfolge:
 
 1. Cockpit auf 2.6.0 oder neuer bringen.
-2. Die Modul-View neu einspielen (Schritt 3 oben) und das Manifest 0.2.0 einspielen (Schritt 4).
+2. Die Modul-View neu einspielen (Schritt 3 oben) und das Manifest einspielen (Schritt 4).
 3. In n8n den alten Workflow deaktivieren, `vorlagen/wissen-sync.n8n.json` neu importieren und im Knoten „Einstellungen“ die
    eigenen Werte eintragen. **Danach an jedem Knoten den Zugang prüfen** (Tabelle unter „Einrichten in n8n“); neu ist
    „Aufträge lesen“. Ein Lauf von Hand, dann aktivieren und den alten Workflow entfernen. Nie beide gleichzeitig aktiv.
@@ -173,8 +178,9 @@ Der Agent ergänzt `tickets: [<schluessel>]` und ändert sonst nichts (auch nich
 
 **Aufträge nicht lesbar** (Cockpit antwortet nicht oder lehnt ab): Der übrige Abgleich läuft durch, danach endet der Lauf in
 n8n als Fehler („wissen-sync gestört: Aufträge lesen (HTTP …)“). Der nächste Lauf holt das Eintragen nach. **Datenbank beim
-Speichern weg:** Der Lauf endet als Fehler, ohne zu quittieren oder zu melden. War die Datei da schon ins Repo geschrieben,
-entfällt die Meldung „Neue Idee“ bzw. „Idee zur Überarbeitung zurück“; die Daten bleiben heil, der nächste Lauf zieht sie nach.
+Speichern weg oder ohne Recht:** Der Lauf endet als Fehler, für die betroffenen Ideen ohne Quittung und Meldung. Die Daten
+bleiben heil: Der nächste Lauf holt Zeile, Quittung und die Meldung „Neue Idee“ nach. Nur „Idee zur Überarbeitung zurück“
+entfällt, wenn die Datei da schon ins Repo geschrieben war.
 
 **Fehlgeschlagene Ausführungen melden lassen:** Die Störungen oben stehen nur in n8n. Richten Sie dort einen Error-Workflow
 ein (Workflow → Settings → Error workflow), der fehlgeschlagene Ausführungen meldet.

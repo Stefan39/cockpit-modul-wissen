@@ -7,7 +7,7 @@
 manifest: 1
 kennung: wissen
 name: Wissen
-version: 0.2.0
+version: 0.2.1
 lizenz: Apache-2.0
 herausgeber: "Stefan Jacomeit"
 quelle: "git+https://github.com/Stefan39/cockpit-modul-wissen.git"

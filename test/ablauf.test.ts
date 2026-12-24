@@ -23,6 +23,7 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
   let auftraege: () => Antwort;
   let anfragen: Anfrage[];
   let wirftGanz: string | undefined;
+  let sqlFehler: ((query: string, parameter: unknown[]) => boolean) | undefined;
 
   function forgejo(anfrage: Anfrage): Antwort {
     const pfad = anfrage.url.pathname;
@@ -49,8 +50,13 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
     });
   }
 
+  async function sql(query: string, parameter: unknown[]): Promise<Record<string, unknown>[]> {
+    if (sqlFehler?.(query, parameter) === true) throw new Error('permission denied for table idee');
+    return (await pool.query<Record<string, unknown>>(query, parameter)).rows;
+  }
+
   const lauf = (): Promise<Set<string>> =>
-    ausfuehren(workflow, { http, sql: async (query, parameter) => (await pool.query(query, parameter)).rows, lauf: '1', wirftGanz });
+    ausfuehren(workflow, { http, sql, lauf: '1', wirftGanz });
   const gesendet = (teil: string): Anfrage[] => anfragen.filter((a) => a.url.pathname.includes(teil));
 
   beforeAll(async () => {
@@ -64,6 +70,7 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
     erfassungen = [];
     anfragen = [];
     wirftGanz = undefined;
+    sqlFehler = undefined;
     auftraege = () =>
       antwort({ auftraege: [{ id: '7', vorgang_id: 'suche', faehigkeit: 'ticket', schluessel: 'ABC-7', url: 'https://beispiel.atlassian.net/browse/ABC-7', erledigt_am: '2026-12-24T09:00:00.000Z' }] });
   });
@@ -112,6 +119,30 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
     expect((await pool.query('SELECT id FROM wissen.idee')).rowCount).toBe(0);
     expect(gesendet('/uebernommen')).toEqual([]);
     expect(gesendet('/intern/ereignis')).toEqual([]);
+  });
+
+  it('„Idee speichern“ scheitert an der Datenbank (Fehlerausgang): der Lauf endet als gestört, der nächste holt Quittung und Meldung nach', async () => {
+    erfassungen = [neueErfassung];
+    sqlFehler = (query) => query.includes('INSERT INTO wissen.idee');
+    await expect(lauf()).rejects.toThrow(/Idee speichern/);
+    expect(dateien.has('ideen/neu.md')).toBe(true);
+    expect(gesendet('/uebernommen')).toEqual([]);
+    expect(gesendet('/intern/ereignis')).toEqual([]);
+
+    sqlFehler = undefined;
+    anfragen = [];
+    await lauf();
+    expect(gesendet('/repos/').filter((a) => a.methode === 'POST')).toEqual([]);
+    expect(gesendet('/uebernommen')).toHaveLength(1);
+    expect(gesendet('/intern/ereignis').map((a) => a.rumpf)).toEqual([expect.stringContaining('wissen.idee-neu')]);
+  });
+
+  it('scheitert nur eine von zwei Ideen, wird die andere fertig, bevor der Lauf als gestört endet', async () => {
+    erfassungen = [neueErfassung, { ...neueErfassung, id: '4', werte: { titel: 'Kaputt', bereich: 'Technik' } }];
+    sqlFehler = (query, parameter) => query.includes('INSERT INTO wissen.idee') && Buffer.from(String(parameter[0]), 'base64').toString('utf8').includes('Kaputt');
+    await expect(lauf()).rejects.toThrow(/Idee speichern/);
+    expect(gesendet('/uebernommen').map((a) => a.url.pathname)).toEqual(['/intern/vorgaenge/erfassungen/3/uebernommen']);
+    expect(gesendet('/intern/ereignis')).toHaveLength(1);
   });
 
   it('„Ideen lesen“ scheitert als Ganzes: der Lauf endet, bevor etwas geschrieben wird', async () => {

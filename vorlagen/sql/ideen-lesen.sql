@@ -1,5 +1,6 @@
 -- n8n-Knoten „Ideen lesen“ (Vorlage wissen-sync): der Stand des letzten Abgleichs, gelöschte Zeilen eingeschlossen (sie
--- halten Pfad und Kennung fest). Zeitpunkte als ISO-Text in UTC, wie `planen` sie erwartet.
+-- halten Pfad und Kennung fest). Zeitpunkte als ISO-Text in UTC, wie `planen` sie erwartet. Die Spalten aus 0003 stehen
+-- hier mit: gegen ein Schema ohne 0003 endet der Lauf an diesem Knoten, bevor irgendetwas geschrieben wird.
 SELECT id,
        pfad,
        titel,
@@ -11,6 +12,9 @@ SELECT id,
        blob_sha,
        konflikt,
        to_char(geloescht_am AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS geloescht_am,
-       geloescht_von
+       geloescht_von,
+       entscheidung,
+       to_char(entschieden_am AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS entschieden_am,
+       ticket_url
   FROM wissen.idee
  ORDER BY pfad;

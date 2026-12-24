@@ -23,6 +23,10 @@ Idee eine Entscheidung, steht neben ihr die Marke „Geplant · Vorname“ (oder
 Auf der Detailseite stehen Beschreibung, Verlauf aus dem Repo, die Datei im Repo und die Entscheidungen mit Person, Zeit und
 Begründung, auch zurückgenommene. Beschreibung und Verlauf sind Text von außen: Links darin sind nicht anklickbar.
 
+**Nach einer Entscheidung** zeigt die Detailseite sie sofort, ebenso die Marke in der Liste und „Freigaben“. Stand und Farbe in
+der Liste, die Zahl im Widget, der Knopf „Ticket erzeugen“ und die Spalte „Ticket“ folgen mit dem nächsten Abgleich, höchstens
+rund 5 Minuten später.
+
 ## Eine Idee erfassen
 
 Mit dem Recht „Ideen erfassen“ steht über der Liste der Knopf **Idee erfassen**. Das Formular fragt:
@@ -55,12 +59,12 @@ Offene Ideen stehen für Sie außerdem als Aufgabe unter **Freigaben**, und das 
 
 ## Ein Ticket erzeugen
 
-An einer Idee mit dem Stand **Geplant** zeigt die Detailseite den Knopf **Ticket erzeugen**, wenn Sie das Recht „Ticket
+An einer Idee mit dem Stand **Geplant** (nach dem Planen mit dem nächsten Abgleich) zeigt die Detailseite den Knopf **Ticket erzeugen**, wenn Sie das Recht „Ticket
 erzeugen“ haben und das Modul „Tickets“ eingerichtet ist. Titel und Beschreibung der Idee, wie sie beim Klick sind, werden zum
 Ticket. Spätere Änderungen an der Idee ändern das Ticket nicht.
 
-- Das Modul „Tickets“ legt das Ticket an, meist innerhalb weniger Minuten. Danach steht der Link an der Idee (öffnet in neuem
-  Tab), und kurz darauf steht der Ticketschlüssel auch in der Datei im Repo.
+- Das Modul „Tickets“ legt das Ticket an, meist innerhalb weniger Minuten. Der Link steht an der Idee (öffnet in neuem
+  Tab), sobald der nächste Abgleich ihn geholt hat; dann steht der Ticketschlüssel auch in der Datei im Repo.
 - **Zurückziehen** geht, solange der Auftrag noch nicht angenommen ist. Danach ist er auch erneut möglich. Nach der Annahme
   lässt er sich nicht mehr zurückziehen; das Ticket schließen Sie dann im Ticketsystem.
 - Je Idee gibt es ein Ticket: ist es erzeugt, bleibt der Knopf weg.

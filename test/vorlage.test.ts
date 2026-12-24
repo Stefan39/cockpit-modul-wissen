@@ -121,6 +121,8 @@ describe('Vorlage wissen-sync', () => {
     expect(knoten('Ideen lesen').parameters.query).toBe(readFileSync('vorlagen/sql/ideen-lesen.sql', 'utf8'));
     expect(knoten('Ideen lesen').executeOnce).toBe(true);
     expect(knoten('Idee speichern').parameters.query).toBe(readFileSync('vorlagen/sql/idee-speichern.sql', 'utf8'));
+    expect(knoten('Rückmeldung speichern').parameters.query).toBe(readFileSync('vorlagen/sql/rueckmeldung-speichern.sql', 'utf8'));
+    expect((knoten('Rückmeldung speichern').parameters.options as Record<string, unknown>).queryReplacement).toBe('={{ $json.rueckmeldung_base64 }}');
     // Base64 statt JSON: n8n zerlegt den Parameter nicht an Kommas.
     expect((knoten('Idee speichern').parameters.options as Record<string, unknown>).queryReplacement).toBe("={{ $('Plan').item.json.upsert_base64 }}");
     expect(knoten('Idee speichern').parameters.query).toContain("convert_from(decode($1, 'base64'), 'UTF8')::jsonb");
@@ -189,6 +191,20 @@ describe('Vorlage wissen-sync', () => {
       expect(() => ausfuehren('Plan', daten([lebend]))).toThrow(/404/);
       expect(ausfuehren('Plan', daten([{ ...lebend, geloescht_am: '2026-12-01T00:00:00.000Z', geloescht_von: 'wissen-sync' }]))).toEqual([]);
       expect(ausfuehren('Plan', daten([{}]))).toEqual([]);
+    });
+
+    it.each([[{}], [{ entscheidungen: 'x' }], [{ fehler: 'x' }]])('Plan: ohne Liste der Entscheidungen (%j) bricht der Lauf ab', (gelesen) => {
+      expect(() =>
+        ausfuehren('Plan', {
+          Einstellungen: [einstellungen],
+          'Forgejo Ordner lesen': [ordner],
+          'Datei lesen': [{ statusCode: 200, body: { type: 'file', path: 'ideen/aus-dem-repo.md', sha: blobSha(inhalt), content: textNachBase64(inhalt) } }],
+          'Ideen lesen': [{}],
+          'Erfassungen lesen': [{ erfassungen: [] }],
+          'Entscheidungen lesen': [gelesen],
+          'Aufträge lesen': [{ statusCode: 200, body: { auftraege: [] } }],
+        }),
+      ).toThrow(/Entscheidungen lesen/);
     });
 
     it('Plan: bricht ab, wenn eine gelistete Datei nicht gelesen werden konnte', () => {

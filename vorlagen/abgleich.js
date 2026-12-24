@@ -8,6 +8,14 @@
  * n8n-Workflow führt das nur noch aus (`npm run vorlage` bettet diese Datei in den Code-Knoten „Plan“ ein; ohne `export`).
  *
  * Regeln:
+ * - **Rückmeldung** (`rueckmelden`): Die Views lesen nur `wissen.idee`, also trägt der Agent die geltende Entscheidung
+ *   (`entscheidung`, `entschieden_am`) und den Link des erledigten Auftrags (`ticket_url`) dort ein, unabhängig vom Commit,
+ *   auch bei Konflikt und unveränderter Datei. Zurückgesetzt wird nach der 500er-Regel des Kerns; ein Link wird nie geleert
+ *   (ein erledigter Auftrag lässt sich im Cockpit weder zurückziehen noch löschen). Übertragen allein lässt
+ *   `aktualisiert_am` stehen (`still`).
+ *   `aktualisiert_am` bleibt auch, wenn nur nachgezogen wird, was nicht an einem Menschen liegt: der Entscheidungseintrag
+ *   eines Commits, dessen Antwort oder Speichern verloren ging, und das Setzen oder Auflösen der Konfliktmarke. Hat ein
+ *   Mensch dabei Pfad, Titel, Beschreibung, Bereich, Status oder den übrigen Verlauf geändert, wird die Zeile jünger.
  * - **Kennung** einer Datei (`wissen.idee.id`, Frontmatter `cockpit_id`): zuerst die Zeile mit demselben Pfad, sonst eine
  *   gültige und freie `cockpit_id` (Umbenennen behält so die Idee), sonst aus dem Dateinamen (`slug`), eindeutig mit `-2`, `-3`.
  *   Eine Datei ohne `cockpit_id`, die umbenannt wird, ist für das Cockpit eine neue Idee.
@@ -37,8 +45,10 @@
  * @typedef {{
  *   id: string, pfad: string, titel: string, beschreibung: string | null, bereich: string | null, status: string,
  *   verlauf: string | null, erstellt_von_konto: string | null, blob_sha: string | null, konflikt: string | null,
- *   geloescht_am: string | null, geloescht_von: string | null
+ *   geloescht_am: string | null, geloescht_von: string | null,
+ *   entscheidung?: string | null, entschieden_am?: string | null, ticket_url?: string | null, still?: boolean
  * }} IdeeZeile
+ * @typedef {{ id: string, entscheidung: string | null, entschieden_am: string | null, ticket_url: string | null }} Rueckmeldung
  * @typedef {{ id: string, werte: Record<string, string>, von: { id: string, name: string }, am: string }} Erfassung
  * @typedef {{ id: string, wert: string, von: string, am: string, begruendung: string | null }} Entscheidung
  * @typedef {{ id: string, vorgang_id: string, faehigkeit: string, schluessel: string, url: string, erledigt_am: string }} Auftrag
@@ -51,8 +61,8 @@
  * @typedef {{ schluessel: string, betrifft?: string, daten: { titel: string, idee: string } }} EreignisRumpf
  * @typedef {{ idee: string, rumpf: EreignisRumpf }} Ereignis
  * @typedef {{ idee: string, pfad: string, grund: string }} Konflikt
- * @typedef {{ upserts: IdeeZeile[], commits: Commit[], quittungen: Quittung[], ereignisse: Ereignis[], konflikte: Konflikt[], hinweise: string[] }} Plan
- * @typedef {{ idee: string, commit: Commit | null, upsert: IdeeZeile | null, quittung: Quittung | null, ereignisse: EreignisRumpf[] }} Schritt
+ * @typedef {{ upserts: IdeeZeile[], commits: Commit[], quittungen: Quittung[], ereignisse: Ereignis[], konflikte: Konflikt[], rueckmeldungen: Rueckmeldung[], hinweise: string[] }} Plan
+ * @typedef {{ idee: string, commit: Commit | null, upsert: IdeeZeile | null, quittung: Quittung | null, ereignisse: EreignisRumpf[], rueckmeldung: Rueckmeldung | null }} Schritt
  * @typedef {string | string[]} FrontmatterWert
  */
 
@@ -664,6 +674,92 @@ function ticketsJeIdee(auftraege) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Rückmeldung: was die Views aus dem Cockpit brauchen
+
+/** Wie weit `entschieden_am` jünger sein muss als der letzte Eintrag einer vollen Liste, um als zurückgenommen zu gelten. */
+const SPIELRAUM_MS = 60_000;
+
+/**
+ * Der Link je Idee aus den erledigten Aufträgen „Ticket erzeugen“. Die API liefert jüngste zuerst.
+ * @param {Auftrag[]} auftraege
+ */
+function linksJeIdee(auftraege) {
+  /** @type {Map<string, string>} */
+  const je = new Map();
+  for (const a of auftraege) {
+    // Wie die CHECK-Regel `idee_ticket_url_form`.
+    if (a.faehigkeit !== 'ticket' || typeof a.url !== 'string' || !a.url.startsWith('https://') || a.url.length > 2000) continue;
+    if (!je.has(a.vorgang_id)) je.set(a.vorgang_id, a.url);
+  }
+  return je;
+}
+
+/**
+ * Entscheidung und Link, wie sie in der Zeile stehen sollen.
+ * @param {Partial<Eingabe>} eingabe
+ * @returns {(zeile: IdeeZeile | undefined, id: string) => Rueckmeldung}
+ */
+function rueckmeldungAus(eingabe) {
+  const liste = eingabe.entscheidungen ?? [];
+  const geltend = new Map();
+  for (const e of liste) {
+    if (!geltend.has(e.id)) geltend.set(e.id, e);
+  }
+  // Volle Liste (Grenze der API): nur was jünger ist als ihr letzter Eintrag, fehlt sicher wegen Rücknahme.
+  const grenze = liste.length < MAX_ENTSCHEIDUNGEN ? null : Date.parse(liste[liste.length - 1]?.am ?? '') + SPIELRAUM_MS;
+  const links = linksJeIdee(eingabe.auftraege ?? []);
+  return (zeile, id) => {
+    const e = geltend.get(id);
+    let entscheidung = zeile?.entscheidung ?? null;
+    let entschieden_am = zeile?.entschieden_am ?? null;
+    if (e !== undefined) {
+      // Ein Wert, den das Manifest nicht mehr kennt, zählt nicht.
+      const bekannt = ENTSCHEIDBAR.includes(e.wert);
+      entscheidung = bekannt ? e.wert : null;
+      entschieden_am = bekannt ? e.am : null;
+    } else if (entschieden_am !== null && (grenze === null || Date.parse(entschieden_am) > grenze)) {
+      entscheidung = null;
+      entschieden_am = null;
+    }
+    return { id, entscheidung, entschieden_am, ticket_url: links.get(id) ?? zeile?.ticket_url ?? null };
+  };
+}
+
+/**
+ * @param {IdeeZeile | undefined} zeile
+ * @param {Rueckmeldung} soll
+ */
+function rueckmeldungGleich(zeile, soll) {
+  const am = zeile?.entschieden_am ?? null;
+  return (
+    (zeile?.entscheidung ?? null) === soll.entscheidung &&
+    (zeile?.ticket_url ?? null) === soll.ticket_url &&
+    (am === null || soll.entschieden_am === null ? am === soll.entschieden_am : Date.parse(am) === Date.parse(soll.entschieden_am))
+  );
+}
+
+/**
+ * Vorhandene Zeilen (auch gelöschte) bekommen eine Rückmeldung; eine neue Zeile gibt es dafür noch nicht, dort trägt der
+ * Upsert die Werte.
+ * @param {Plan} plan
+ * @param {Partial<Eingabe>} eingabe
+ */
+function rueckmelden(plan, eingabe) {
+  const soll = rueckmeldungAus(eingabe);
+  const vorhanden = new Set();
+  for (const zeile of eingabe.ideen ?? []) {
+    vorhanden.add(zeile.id);
+    const neu = soll(zeile, zeile.id);
+    if (!rueckmeldungGleich(zeile, neu)) plan.rueckmeldungen.push(neu);
+  }
+  for (const upsert of plan.upserts) {
+    if (vorhanden.has(upsert.id)) continue;
+    const neu = soll(undefined, upsert.id);
+    if (!rueckmeldungGleich(undefined, neu)) Object.assign(upsert, neu);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Rumpf: Beschreibung und Abschnitt `## Verlauf`
 
 const VERLAUF_KOPF = /^## Verlauf[ \t]*$/;
@@ -850,7 +946,7 @@ export function planen(eingabe) {
     .sort((a, b) => (a.pfad < b.pfad ? -1 : a.pfad > b.pfad ? 1 : 0));
 
   /** @type {Plan} */
-  const plan = { upserts: [], commits: [], quittungen: [], ereignisse: [], konflikte: [], hinweise };
+  const plan = { upserts: [], commits: [], quittungen: [], ereignisse: [], konflikte: [], rueckmeldungen: [], hinweise };
   // Nur lebende Zeilen halten ihren Pfad: eine neue Datei am Pfad einer gelöschten Idee ist eine neue Idee (ohne deren
   // Entscheidungen). Wiederbelebt wird eine gelöschte Zeile nur über ihre `cockpit_id` (Schritt 1b).
   const zeileNachPfad = new Map(ideen.filter((z) => z.geloescht_am === null).map((z) => [z.pfad, z]));
@@ -956,7 +1052,8 @@ export function planen(eingabe) {
     const ausRepo = zeileAusDatei(d, id, alt, kontoNachPfad.get(d.pfad) ?? null);
     const e = entscheidungNachId.get(id);
     // Ungekürzt: in der Datenbank steht der Verlauf auf 10.000 Zeichen gekappt, die Datei ist maßgeblich.
-    const letzte = letzteEntscheidung(rumpfTeilen(frontmatterLesen(d.inhalt).rumpf).verlauf);
+    const verlauf = rumpfTeilen(frontmatterLesen(d.inhalt).rumpf).verlauf;
+    const letzte = letzteEntscheidung(verlauf);
     /** @type {{ ziel: string, eintraege: string[], e: Entscheidung | null, zurueck: boolean, marke: string } | null} */
     let aktion = null;
     // `erledigt` im Repo geht jeder Entscheidung vor (wie in der Modul-View): nie überschreiben, kein Konflikt.
@@ -999,7 +1096,8 @@ export function planen(eingabe) {
         continue;
       }
       plan.commits.push({ idee: id, pfad: d.pfad, inhalt, sha: d.sha, neuer_sha: neu.sha, nachricht: nachricht(ausRepo.titel, betreff, warum) });
-      plan.upserts.push(zeileAusDatei(neu, id, alt, ausRepo.erstellt_von_konto));
+      // Nur die Entscheidung übertragen ist keine Änderung der Idee; eine Rücknahme braucht wieder einen Menschen.
+      plan.upserts.push({ ...zeileAusDatei(neu, id, alt, ausRepo.erstellt_von_konto), ...(aktion.zurueck ? {} : { still: true }) });
       const ersteller = ausRepo.erstellt_von_konto;
       if (!aktion.zurueck && ae?.wert === 'nicht_ausgereift' && ersteller !== null) {
         plan.ereignisse.push({ idee: id, rumpf: { schluessel: `${MODUL}.idee-zurueck`, betrifft: ersteller, daten: { titel: ereignisTitel(ausRepo.titel), idee: id } } });
@@ -1013,7 +1111,9 @@ export function planen(eingabe) {
       if (alt?.konflikt !== marke) {
         // Nie eine gelöschte Zeile durchreichen: dann die Zeile aus der Datei, ohne `blob_sha` (gilt weiter als geändert).
         const basis = alt !== undefined && alt.geloescht_am === null ? alt : { ...ausRepo, blob_sha: null };
-        plan.upserts.push({ ...basis, konflikt: marke });
+        // Die Marke allein ist keine Änderung; steht in der Datei Überarbeitetes, ist die Idee wieder eine Aufgabe.
+        const still = basis === alt && unberuehrt(alt, ausRepo, ausRepo.verlauf, undefined);
+        plan.upserts.push({ ...basis, konflikt: marke, ...(still ? { still } : {}) });
         plan.ereignisse.push({ idee: id, rumpf: { schluessel: `${MODUL}.konflikt`, daten: { titel: ereignisTitel(ausRepo.titel), idee: id } } });
       }
       continue;
@@ -1030,7 +1130,16 @@ export function planen(eingabe) {
       continue;
     }
 
-    if (alt === undefined || !zeileGleich(alt, ausRepo)) plan.upserts.push(ausRepo);
+    if (alt === undefined || !zeileGleich(alt, ausRepo)) {
+      // Nachziehen ohne Zutun eines Menschen: aufgelöste Konfliktmarke, oder der Commit steht schon im Repo (seine Antwort
+      // oder das Speichern ging verloren).
+      let still = alt !== undefined && alt.konflikt !== null && unberuehrt(alt, ausRepo, ausRepo.verlauf, e?.wert);
+      if (!still && alt !== undefined && e !== undefined && ausRepo.status === e.wert && letzte?.am === e.am && letzte?.wert === e.wert) {
+        const davor = verlaufOhneEintrag(verlauf, e);
+        still = davor !== undefined && unberuehrt(alt, ausRepo, davor, e.wert);
+      }
+      plan.upserts.push({ ...ausRepo, ...(still ? { still } : {}) });
+    }
     // Ohne Zeile wurde nie gemeldet (erst speichern, dann melden). Eine Erfassung aus dem Cockpit, deren Speichern scheiterte,
     // wird hier nachgeholt, auch im ersten Lauf.
     if (alt === undefined && ausRepo.status === 'offen' && (!ersterLauf || kontoNachPfad.has(d.pfad))) {
@@ -1043,12 +1152,44 @@ export function planen(eingabe) {
     if (z.geloescht_am !== null || vergeben.has(z.id)) continue;
     plan.upserts.push({ ...z, geloescht_am: jetzt, geloescht_von: AGENT });
   }
+  rueckmelden(plan, eingabe);
   return plan;
 }
 
 /**
- * Bündelt einen Plan je Idee in der Reihenfolge, in der der Workflow ausführt: Commit, Upsert, Quittung, Ereignisse. Ein
- * Bündel, dessen Commit scheitert, endet dort — die Zeile bleibt alt, die Erfassung offen, der nächste Lauf plant neu.
+ * Der Verlauf ohne den Eintrag der Entscheidung `e` an seinem Ende, so gekappt wie in der Zeile; `undefined`, wenn er nicht
+ * genau so endet.
+ * @param {string | null} verlauf ungekürzt, aus der Datei
+ * @param {Entscheidung} e
+ * @returns {string | null | undefined}
+ */
+function verlaufOhneEintrag(verlauf, e) {
+  const ganz = (verlauf ?? '').trimEnd();
+  const eintrag = verlaufEintrag(e);
+  if (!ganz.endsWith(eintrag)) return undefined;
+  const rest = ganz.slice(0, -eintrag.length).trimEnd();
+  return rest.trim() === '' ? null : kappen(rest);
+}
+
+/**
+ * Trägt `neu` (aus der Datei) gegenüber der gespeicherten Zeile nichts, was ein Mensch geändert hat? `verlauf` ist der
+ * Verlauf, den die Zeile dann haben muss; `entschieden` der Status, den die Datei statt des bisherigen haben darf.
+ * @param {IdeeZeile} alt
+ * @param {IdeeZeile} neu
+ * @param {string | null} verlauf
+ * @param {string | undefined} entschieden
+ */
+function unberuehrt(alt, neu, verlauf, entschieden) {
+  /** @type {(keyof IdeeZeile)[]} */
+  const felder = ['pfad', 'titel', 'beschreibung', 'bereich'];
+  if (alt.geloescht_am !== null || !felder.every((f) => (alt[f] ?? null) === (neu[f] ?? null))) return false;
+  return (alt.verlauf?.trimEnd() ?? null) === (verlauf?.trimEnd() ?? null) && (neu.status === alt.status || neu.status === entschieden);
+}
+
+/**
+ * Bündelt einen Plan je Idee. Die Rückmeldung schreibt der Workflow zuerst und für sich; dann je Idee Commit, Upsert,
+ * Quittung, Ereignisse. Ein Bündel, dessen Commit scheitert, endet dort — die Zeile bleibt alt (bis auf die Rückmeldung), die
+ * Erfassung offen, der nächste Lauf plant neu.
  * @param {Plan} plan
  * @returns {Schritt[]}
  */
@@ -1059,7 +1200,7 @@ export function schritte(plan) {
   const schritt = (idee) => {
     let s = nachIdee.get(idee);
     if (s === undefined) {
-      s = { idee, commit: null, upsert: null, quittung: null, ereignisse: [] };
+      s = { idee, commit: null, upsert: null, quittung: null, ereignisse: [], rueckmeldung: null };
       nachIdee.set(idee, s);
     }
     return s;
@@ -1068,6 +1209,7 @@ export function schritte(plan) {
   for (const u of plan.upserts) schritt(u.id).upsert = u;
   for (const q of plan.quittungen) schritt(q.idee).quittung = q;
   for (const e of plan.ereignisse) schritt(e.idee).ereignisse.push(e.rumpf);
+  for (const m of plan.rueckmeldungen) schritt(m.id).rueckmeldung = m;
   return [...nachIdee.values()];
 }
 
@@ -1155,9 +1297,9 @@ export function repoDateienAus(ordner, antworten, lebende = 0) {
 }
 
 /**
- * Der Parameter für den Postgres-Knoten „Idee speichern“: der Upsert als JSON, Base64-kodiert, damit n8n ihn nicht an
- * Kommas zerlegt. Die SQL dekodiert mit `convert_from(decode($1, 'base64'), 'UTF8')::jsonb`.
- * @param {IdeeZeile | null} upsert
+ * Der Parameter für die Postgres-Knoten „Idee speichern“ und „Rückmeldung speichern“: Upsert bzw. Rückmeldung als JSON,
+ * Base64-kodiert, damit n8n ihn nicht an Kommas zerlegt. Die SQL dekodiert mit `convert_from(decode($1, 'base64'), 'UTF8')::jsonb`.
+ * @param {IdeeZeile | Rueckmeldung | null} upsert
  */
 export function upsertParameter(upsert) {
   return textNachBase64(JSON.stringify(upsert));

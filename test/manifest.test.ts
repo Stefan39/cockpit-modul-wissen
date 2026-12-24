@@ -7,10 +7,9 @@ import { satisfies } from 'semver';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { manifestAusText, type ModulManifest } from '@stefan39/cockpit/module/manifest/schema';
-import { MANIFEST_DATEI, VIEW_DATEIEN } from './hilfen.js';
+import { KERN_VERSION, MANIFEST_DATEI, VIEW_DATEIEN } from './hilfen.js';
 
 const TEXT = readFileSync(MANIFEST_DATEI, 'utf8');
-const KERN_VERSION = (JSON.parse(readFileSync('node_modules/@stefan39/cockpit/package.json', 'utf8')) as { version: string }).version;
 const PAKET = JSON.parse(readFileSync('package.json', 'utf8')) as { version: string; license: string };
 
 function geprueft(): ModulManifest {
@@ -30,7 +29,7 @@ describe('Manifest cockpit-modul.yaml', () => {
   it('passt zur installierten Kernversion und zum Paket', () => {
     const manifest = geprueft();
     expect(satisfies(KERN_VERSION, manifest.kern)).toBe(true);
-    expect(manifest.kern).toBe('>=2.6.0');
+    expect(manifest.kern).toBe('>=2.8.0');
     expect(manifest.version).toBe(PAKET.version);
     expect(manifest.lizenz).toBe(PAKET.license);
   });
@@ -42,8 +41,10 @@ describe('Manifest cockpit-modul.yaml', () => {
     const ansicht = manifest.ansicht;
     expect(ansicht?.ansicht).toBe('liste-detail');
     expect(ansicht?.eingriffe).toEqual(['erfassen', 'entscheiden', 'beauftragen']);
-    expect(ansicht?.fach).toEqual({ schema: 'wissen', mindestens: 2 });
+    expect(ansicht?.fach).toEqual({ schema: 'wissen', mindestens: 3 });
     expect(ansicht?.rollen).toEqual(['betriebs_admin', 'betrieb_mitarbeiter']);
+    expect(manifest.agenten.map((agent) => [agent.kennung, agent.datenbank])).toEqual([['wissen-sync', true]]);
+    expect(manifest.quelle).toBe('git+https://github.com/Stefan39/cockpit-modul-wissen.git');
   });
 
   it('bindet Erfassen und Entscheiden an die eigenen Rechte', () => {
@@ -108,7 +109,7 @@ describe('Manifest cockpit-modul.yaml', () => {
   it('die Views zu Ansicht und Widget liegen im Paket', () => {
     const manifest = geprueft();
     for (const view of [manifest.ansicht?.view, ...manifest.widgets.map((widget) => widget.quelle.view)]) {
-      expect(existsSync(`sql/cockpit/${String(view)}.sql`)).toBe(true);
+      expect(existsSync(`sql/views/${String(view)}.sql`)).toBe(true);
     }
   });
 

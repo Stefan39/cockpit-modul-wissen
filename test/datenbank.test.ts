@@ -119,7 +119,7 @@ describe.skipIf(!testDatenbankUrl)('Modul „Wissen“ (echte Datenbank)', () =>
       const ergebnis = await einspielen();
       expect(ergebnis).toEqual({ code: 0, fehler: '' });
       const modul = await pool.query<{ manifest_version: string }>("SELECT manifest ->> 'version' AS manifest_version FROM cockpit.modul WHERE kennung = 'wissen' AND aktiv");
-      expect(modul.rows[0]?.manifest_version).toBe('0.2.0');
+      expect(modul.rows[0]?.manifest_version).toBe('0.2.1');
     });
 
     it('lehnt ab, solange die Fachmigration fehlt', async () => {

@@ -228,6 +228,8 @@ export function vorlageBauen() {
     },
     // Scheitert der Postgres-Knoten als Ganzes, reicht n8n trotz \`continueErrorOutput\` die Eingabe an Ausgang 0 weiter: dann
     // fehlt die Spalte, die die Anweisung immer liefert. Ohne die Prüfung würde quittiert und gemeldet, was nicht gespeichert ist.
+    // Scheitert die Anweisung selbst (etwa ein fehlendes Recht), kommt der Fehlerausgang: auch er endet in „Speichern gestört“,
+    // sonst gälte der Lauf in n8n als erfolgreich. Der Knoten liegt unten, fertige Ideen laufen vorher durch.
     { name: 'Gespeichert?', type: 'n8n-nodes-base.if', typeVersion: 2.2, position: [2680, 100], parameters: wenn('gespeichert', '$json.geschrieben !== undefined') },
     {
       name: 'Speichern gestört',
@@ -282,7 +284,7 @@ export function vorlageBauen() {
     'Mit Commit?': nach('Forgejo schreiben', 'Idee speichern'),
     // Zweiter Ausgang (Fehler, etwa geänderter SHA): Ende für diese Idee, der nächste Lauf plant neu.
     'Forgejo schreiben': nach('Idee speichern', null),
-    'Idee speichern': nach('Gespeichert?', null),
+    'Idee speichern': nach('Gespeichert?', 'Speichern gestört'),
     'Gespeichert?': nach('Mit Quittung?', 'Speichern gestört'),
     'Mit Quittung?': nach('Quittieren', 'Ereignisse aufteilen'),
     Quittieren: nach('Ereignisse aufteilen'),

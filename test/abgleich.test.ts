@@ -386,15 +386,25 @@ describe('planen', () => {
       expect(plan.upserts[0]?.beschreibung).toBe('---\nstatus: done\n---\n## Verlauf\n- 2026-01-01T00:00:00.000Z · Entscheidung: geplant · X\n# Titel');
     });
 
-    it('steht die Erfassung schon im Repo (Quittung ging verloren), nur Quittung und Ersteller, kein zweiter Commit', () => {
+    it('steht die Erfassung schon im Repo, aber keine Zeile (Speichern scheiterte): Quittung, Ersteller und die Meldung, kein zweiter Commit', () => {
       const erster = planen(eingabe({ erfassungen: [neue] }));
       const commit = erster.commits[0];
       if (commit === undefined) throw new Error('kein Commit');
       const plan = planen(eingabe({ repoDateien: [{ pfad: commit.pfad, sha: commit.neuer_sha, inhalt: commit.inhalt }], erfassungen: [neue] }));
       expect(plan.commits).toEqual([]);
-      expect(plan.ereignisse).toEqual([]);
+      expect(plan.ereignisse).toEqual(erster.ereignisse);
       expect(plan.quittungen).toEqual([{ idee: 'wissensbasis-durchsuchbar', erfassung: '12', vorgang_id: 'wissensbasis-durchsuchbar' }]);
       expect(plan.upserts).toEqual([expect.objectContaining({ id: 'wissensbasis-durchsuchbar', erstellt_von_konto: 'konto-anna' })]);
+    });
+
+    it('ging nur die Quittung verloren (Zeile gespeichert), wird nichts noch einmal gemeldet', () => {
+      const erster = planen(eingabe({ erfassungen: [neue] }));
+      const commit = erster.commits[0];
+      if (commit === undefined) throw new Error('kein Commit');
+      const plan = planen(eingabe({ repoDateien: [{ pfad: commit.pfad, sha: commit.neuer_sha, inhalt: commit.inhalt }], ideen: erster.upserts, erfassungen: [neue] }));
+      expect(plan.commits).toEqual([]);
+      expect(plan.ereignisse).toEqual([]);
+      expect(plan.quittungen).toHaveLength(1);
     });
 
     it('ist idempotent', () => {

@@ -12,7 +12,8 @@
  *   gültige und freie `cockpit_id` (Umbenennen behält so die Idee), sonst aus dem Dateinamen (`slug`), eindeutig mit `-2`, `-3`.
  *   Eine Datei ohne `cockpit_id`, die umbenannt wird, ist für das Cockpit eine neue Idee.
  * - **Erfassung** → Datei `ideen/<slug des Titels>.md` mit `status: open`, Quittung mit der Kennung, Ereignis `idee-neu`.
- *   `cockpit_erfassung` im Frontmatter erkennt eine schon geschriebene Erfassung wieder (Quittung ging verloren).
+ *   `cockpit_erfassung` im Frontmatter erkennt eine schon geschriebene Erfassung wieder: kein zweiter Commit, nur die
+ *   Quittung, und das Ereignis, falls die Zeile noch fehlt (Speichern scheiterte, also wurde nie gemeldet).
  * - **Entscheidung** (geltend, Wert einer Option): übernommen ist sie, wenn der **letzte** Entscheidungseintrag im
  *   Abschnitt `## Verlauf` (ungekürzt) `- <am> · Entscheidung: <wert>` genau sie nennt. Ist der letzte Eintrag jünger als die
  *   geltende Entscheidung oder gibt es keine mehr, wurde er im Cockpit zurückgenommen: `- <jetzt> · Entscheidung
@@ -1030,7 +1031,9 @@ export function planen(eingabe) {
     }
 
     if (alt === undefined || !zeileGleich(alt, ausRepo)) plan.upserts.push(ausRepo);
-    if (alt === undefined && !ersterLauf && ausRepo.status === 'offen' && !kontoNachPfad.has(d.pfad)) {
+    // Ohne Zeile wurde nie gemeldet (erst speichern, dann melden). Eine Erfassung aus dem Cockpit, deren Speichern scheiterte,
+    // wird hier nachgeholt, auch im ersten Lauf.
+    if (alt === undefined && ausRepo.status === 'offen' && (!ersterLauf || kontoNachPfad.has(d.pfad))) {
       plan.ereignisse.push({ idee: id, rumpf: { schluessel: `${MODUL}.idee-neu`, daten: { titel: ereignisTitel(ausRepo.titel), idee: id } } });
     }
   }

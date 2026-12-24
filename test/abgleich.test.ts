@@ -20,9 +20,10 @@ import {
   statusNachCockpit,
   statusNachRepo,
   textNachBase64,
+  ticketsEintragen,
   upsertParameter,
 } from '../vorlagen/abgleich.js';
-import type { Eingabe, Entscheidung, Erfassung, IdeeZeile, Plan, RepoDatei } from '../vorlagen/abgleich.js';
+import type { Auftrag, Eingabe, Entscheidung, Erfassung, IdeeZeile, Plan, RepoDatei } from '../vorlagen/abgleich.js';
 
 const JETZT = '2026-12-16T10:00:00.000Z';
 
@@ -757,6 +758,131 @@ describe('Abschluss-Fixwelle', () => {
     const plan = planen(eingabe({ repoDateien: [datei(lang, ideeText({ title: 'Lang' }))] }));
     nichtsZuTun(plan);
     expect(plan.hinweise).toEqual([expect.stringContaining('300')]);
+  });
+});
+
+describe('Ticketschlüssel erledigter Aufträge', () => {
+  const inhalt = ideeText({ title: 'Suche', type: 'idea', status: 'planned', area: 'technik', cockpit_id: 'suche' }, 'Beschreibung.\n');
+  const repo = datei('ideen/suche.md', inhalt);
+  const synchron = zeile('suche', 'ideen/suche.md', { blob_sha: repo.sha, titel: 'Suche', beschreibung: 'Beschreibung.', bereich: 'technik', status: 'geplant' });
+  const auftrag = (schluessel: string, vorgang = 'suche', faehigkeit = 'ticket'): Auftrag => ({
+    id: '7',
+    vorgang_id: vorgang,
+    faehigkeit,
+    schluessel,
+    url: `https://beispiel.atlassian.net/browse/${schluessel}`,
+    erledigt_am: '2026-12-16T09:40:00.000Z',
+  });
+  const start = (teil: Partial<Eingabe> = {}): Eingabe => eingabe({ repoDateien: [repo], ideen: [synchron], auftraege: [auftrag('ABC-7')], ...teil });
+
+  it('schreibt tickets: [<schluessel>] und sonst nichts; der zweite Lauf tut nichts', () => {
+    const { erster, zweiter, danach } = zweimal(start());
+    expect(erster.commits).toHaveLength(1);
+    expect(erster.commits[0]?.inhalt).toBe(inhalt.replace('cockpit_id: suche\n', 'cockpit_id: suche\ntickets: [ABC-7]\n'));
+    expect(erster.commits[0]).toMatchObject({ idee: 'suche', sha: repo.sha });
+    expect(erster.commits[0]?.nachricht).toMatch(/^wissen\(ideen\): „Suche“ Ticket ABC-7 eingetragen\n\nWarum: .+/);
+    expect(erster.upserts).toEqual([{ ...synchron, blob_sha: erster.commits[0]?.neuer_sha }]);
+    expect(erster.ereignisse).toEqual([]);
+    nichtsZuTun(zweiter);
+    expect(danach.ideen[0]?.status).toBe('geplant');
+  });
+
+  it.each([
+    ['fehlt', '', 'tickets: [ABC-7]'],
+    ['leer', 'tickets:', 'tickets: [ABC-7]'],
+    ['leere Liste', 'tickets: []', 'tickets: [ABC-7]'],
+    ['null', 'tickets: null', 'tickets: [ABC-7]'],
+    ['nur Kommentar', 'tickets: # noch keine', 'tickets: [ABC-7] # noch keine'],
+    ['Flussliste', 'tickets: [JAC-1, "X: y"]', 'tickets: [JAC-1, "X: y", ABC-7]'],
+    ['Flussliste mit Kommentar', 'tickets: [JAC-1] # siehe [Board]', 'tickets: [JAC-1, ABC-7] # siehe [Board]'],
+    ['Blockliste', 'tickets:\n  - JAC-1\n  - JAC-2 # alt', 'tickets:\n  - JAC-1\n  - JAC-2 # alt\n  - ABC-7'],
+    ['Blockliste ohne Einzug', 'tickets:\n- JAC-1', 'tickets:\n- JAC-1\n- ABC-7'],
+    ['einzelner Wert', 'tickets: JAC-1', 'tickets: [JAC-1, ABC-7]'],
+    ['Aufzählung als Text', 'tickets: "JAC-1, JAC-2"', 'tickets: [JAC-1, JAC-2, ABC-7]'],
+  ])('Frontmatter-Schreibweise %s', (_, vorher, nachher) => {
+    const kopf = (feld: string): string => `---\ntitle: A\n${feld === '' ? '' : `${feld}\n`}tags: [x]\n---\nText.\n`;
+    const neu = ticketsEintragen(kopf(vorher), ['ABC-7']);
+    const erwartet = vorher === '' ? '---\ntitle: A\ntags: [x]\ntickets: [ABC-7]\n---\nText.\n' : kopf(nachher);
+    expect(neu).toEqual({ inhalt: erwartet, neu: ['ABC-7'] });
+    expect(String(frontmatterLesen(erwartet).daten.tickets)).toContain('ABC-7');
+    // Ein zweites Mal ändert nichts.
+    expect(ticketsEintragen(erwartet, ['ABC-7'])).toEqual({ inhalt: erwartet, neu: [] });
+  });
+
+  it('ohne Frontmatter wird eines angelegt; CRLF bleibt CRLF', () => {
+    expect(ticketsEintragen('Nur Text\n', ['ABC-7'])?.inhalt).toBe('---\ntickets: [ABC-7]\n---\nNur Text\n');
+    expect(ticketsEintragen('---\r\ntitle: A\r\n---\r\nText\r\n', ['ABC-7'])?.inhalt).toBe('---\r\ntitle: A\r\ntickets: [ABC-7]\r\n---\r\nText\r\n');
+  });
+
+  it.each([['tickets: {a: 1}'], ['tickets: |\n  JAC-1'], ['tickets: [JAC-1,\n  JAC-2]'], ['tickets:\n  offen: JAC-1'], ['tickets:\n  - a:\n      - b'], ['tickets: *anker']])(
+    'unlesbare Form %j bleibt unangetastet',
+    (feld) => {
+      const text = `---\ntitle: A\n${feld}\n---\n`;
+      expect(ticketsEintragen(text, ['ABC-7'])).toBeNull();
+      const d = datei('ideen/suche.md', text);
+      const plan = planen(start({ repoDateien: [d], ideen: [{ ...synchron, titel: 'A', blob_sha: d.sha }] }));
+      expect(plan.commits).toEqual([]);
+      expect(plan.hinweise).toEqual([expect.stringContaining('ideen/suche.md')]);
+    },
+  );
+
+  it('steht der Schlüssel schon dort (auch klein geschrieben), wird nichts geschrieben', () => {
+    const d = datei('ideen/suche.md', inhalt.replace('area: technik', 'area: technik\ntickets: [abc-7]'));
+    nichtsZuTun(planen(start({ repoDateien: [d], ideen: [{ ...synchron, blob_sha: d.sha }] })));
+  });
+
+  it('mehrere Aufträge derselben Idee: ältester zuerst, jeder einmal', () => {
+    const plan = planen(start({ auftraege: [auftrag('ABC-9'), auftrag('ABC-7'), auftrag('ABC-9')] }));
+    expect(frontmatterLesen(plan.commits[0]?.inhalt ?? '').daten.tickets).toEqual(['ABC-9', 'ABC-7']);
+  });
+
+  it.each([['abc-7'], ['ABC-0'], ['ABC'], ['ABC-7]\nstatus: done'], ['ABC-7, X-1'], [' ABC-7'], ['A-1'], ['https://x/ABC-7'], ['']])(
+    'kein Jira-Schlüssel %j wird nie geschrieben',
+    (schluessel) => {
+      nichtsZuTun(planen(start({ auftraege: [auftrag(schluessel)] })));
+    },
+  );
+
+  it('andere Fähigkeiten, fremde oder gelöschte Ideen werden übergangen', () => {
+    nichtsZuTun(planen(start({ auftraege: [auftrag('ABC-7', 'suche', 'anderes'), auftrag('ABC-8', 'gibt-es-nicht')] })));
+    nichtsZuTun(planen(eingabe({ ideen: [zeile('weg', 'ideen/weg.md', { geloescht: true })], auftraege: [auftrag('ABC-7', 'weg')] })));
+  });
+
+  it('Datei im Repo seit dem letzten Abgleich geändert: erst übernehmen, im nächsten Lauf eintragen', () => {
+    const geaendert = datei('ideen/suche.md', inhalt.replace('Beschreibung.', 'Von Hand geändert.'));
+    const s = start({ repoDateien: [geaendert] });
+    const erster = planen(s);
+    expect(erster.commits).toEqual([]);
+    expect(erster.konflikte).toEqual([]);
+    expect(erster.upserts).toEqual([expect.objectContaining({ beschreibung: 'Von Hand geändert.', blob_sha: geaendert.sha })]);
+    const zweiter = planen(anwenden(s, erster));
+    expect(zweiter.commits[0]?.inhalt).toContain('Von Hand geändert.');
+    expect(zweiter.commits[0]?.inhalt).toContain('tickets: [ABC-7]');
+  });
+
+  it('E9: wartet eine Entscheidung auf eine von Hand geänderte Datei, wird auch kein Ticket eingetragen', () => {
+    const geaendert = datei('ideen/suche.md', inhalt.replace('Beschreibung.', 'Von Hand geändert.'));
+    const { erster, zweiter } = zweimal(start({ repoDateien: [geaendert], entscheidungen: [entscheidung('suche', 'verworfen', 'x')] }));
+    expect(erster.commits).toEqual([]);
+    expect(erster.konflikte).toHaveLength(1);
+    expect(erster.upserts.map((u) => u.blob_sha)).toEqual([repo.sha]);
+    expect(zweiter.commits).toEqual([]);
+  });
+
+  it('Entscheidung und Ticket zugleich: ein Commit mit beidem', () => {
+    const { erster, zweiter } = zweimal(start({ entscheidungen: [entscheidung('suche', 'geplant')] }));
+    expect(erster.commits).toHaveLength(1);
+    const { daten, rumpf } = frontmatterLesen(erster.commits[0]?.inhalt ?? '');
+    expect(daten.tickets).toEqual(['ABC-7']);
+    expect(daten.status).toBe('planned');
+    expect(rumpf).toContain('Entscheidung: geplant');
+    nichtsZuTun(zweiter);
+  });
+
+  it('erledigte Ideen bekommen den Schlüssel, der Status bleibt', () => {
+    const d = datei('ideen/suche.md', inhalt.replace('status: planned', 'status: done'));
+    const plan = planen(start({ repoDateien: [d], ideen: [{ ...synchron, status: 'erledigt', blob_sha: d.sha }] }));
+    expect(frontmatterLesen(plan.commits[0]?.inhalt ?? '').daten).toMatchObject({ status: 'done', tickets: ['ABC-7'] });
   });
 });
 

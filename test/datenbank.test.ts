@@ -12,9 +12,38 @@ import type { SitzungLesen } from '@stefan39/cockpit/auth/zwei-faktor-tor';
 import { cliAusfuehren } from '@stefan39/cockpit/cli/befehle';
 import { buildApp } from '@stefan39/cockpit/server/app';
 import { testDatenbankUrl } from '@stefan39/cockpit/testen/testdatenbank';
-import { DEMO_DATEI, entscheiden, idee, KONTO, kontoAnlegen, MANIFEST_DATEI, rolleCockpitVorbereiten, wissenNeuEinspielen } from './hilfen.js';
+import { auftrag, DEMO_DATEI, entscheiden, idee, KONTO, kontoAnlegen, MANIFEST_DATEI, rolleCockpitVorbereiten, wissenNeuEinspielen } from './hilfen.js';
 
 const MIT_FAKTOR: SitzungLesen = () => Promise.resolve({ sitzungVorhanden: true, zweiterFaktorAktiv: true });
+
+const TICKETS_MANIFEST = `
+manifest: 1
+kennung: tickets
+name: Tickets
+version: 0.1.0
+lizenz: Apache-2.0
+herausgeber: "Test"
+quelle: "git+https://example.org/tickets.git"
+kern: ">=2.6.0"
+art: fach
+gruppe: { kennung: tickets, name: Tickets }
+menue: [{ kennung: tickets, text: Tickets, pfad: /module/tickets }]
+widgets: []
+einstellungen: []
+rechte: []
+agenten: []
+ereignisse: []
+bietet: [{ kennung: ticket, name: Ticket erzeugen }]
+ansicht:
+  kennung: tickets
+  art: fach
+  menuename: Tickets
+  ansicht: liste-detail
+  view: v_modul_tickets_ticket
+  spalten: [{ name: titel, label: "Titel" }]
+  rollen: [betriebs_admin]
+  eingriffe: []
+`;
 
 interface Zeile {
   readonly id: string;
@@ -52,6 +81,20 @@ describe.skipIf(!testDatenbankUrl)('Modul „Wissen“ (echte Datenbank)', () =>
     return (await pool.query<Zeile>('SELECT id, status, stand FROM cockpit.v_modul_wissen_idee ORDER BY id')).rows;
   }
 
+  /** Nur so viel vom Modul „Tickets“, wie der Knopf braucht: aktiv und mit der Fähigkeit `ticket`. */
+  async function ticketsModulEinspielen(): Promise<void> {
+    await pool.query("CREATE OR REPLACE VIEW cockpit.v_modul_tickets_ticket AS SELECT 'x'::text AS id, 'x'::text AS titel, 'gruen'::text AS status, now() AS aktualisiert_am");
+    const fehler: string[] = [];
+    const code = await cliAusfuehren(['modul-einspielen', '--herkunft', 'test:tickets'], {
+      pool,
+      basisUrl: 'https://cockpit.example.org',
+      ausgabe: () => undefined,
+      fehlerausgabe: (text) => fehler.push(text),
+      eingabeLesen: () => Promise.resolve(TICKETS_MANIFEST),
+    });
+    expect({ code, fehler }).toEqual({ code: 0, fehler: [] });
+  }
+
   async function widget(): Promise<WidgetZeile[]> {
     // Genau die Abfrage des Kerns (`src/dashboard/widgets.ts`): diese fünf Spalten, höchstens sechs Zeilen.
     return (await pool.query<WidgetZeile>('SELECT titel, wert, einheit, hinweis, stand FROM cockpit.v_modul_wissen_widget_offen LIMIT 6')).rows;
@@ -76,7 +119,7 @@ describe.skipIf(!testDatenbankUrl)('Modul „Wissen“ (echte Datenbank)', () =>
       const ergebnis = await einspielen();
       expect(ergebnis).toEqual({ code: 0, fehler: '' });
       const modul = await pool.query<{ manifest_version: string }>("SELECT manifest ->> 'version' AS manifest_version FROM cockpit.modul WHERE kennung = 'wissen' AND aktiv");
-      expect(modul.rows[0]?.manifest_version).toBe('0.1.0');
+      expect(modul.rows[0]?.manifest_version).toBe('0.2.0');
     });
 
     it('lehnt ab, solange die Fachmigration fehlt', async () => {
@@ -183,6 +226,33 @@ describe.skipIf(!testDatenbankUrl)('Modul „Wissen“ (echte Datenbank)', () =>
     });
   });
 
+  describe('Spalte „ticket“', () => {
+    it('zeigt den Link eines erledigten Auftrags, sonst nichts', async () => {
+      for (const id of ['a-erledigt', 'b-offen', 'c-angenommen', 'd-zurueckgezogen', 'e-ohne', 'f-fremd', 'g-andere-kennung', 'h-erneut']) {
+        await idee(pool, id, { status: 'geplant' });
+      }
+      await auftrag(pool, 'a-erledigt', { schluessel: 'ABC-7' });
+      await auftrag(pool, 'b-offen', { weg: 'offen' });
+      await auftrag(pool, 'c-angenommen', { weg: 'angenommen' });
+      await auftrag(pool, 'd-zurueckgezogen', { weg: 'zurueckgezogen' });
+      await auftrag(pool, 'f-fremd', { von: 'auswahl' });
+      await auftrag(pool, 'g-andere-kennung', { kennung: 'anderes' });
+      await auftrag(pool, 'h-erneut', { weg: 'zurueckgezogen' });
+      await auftrag(pool, 'h-erneut', { schluessel: 'ABC-8' });
+      const gelesen = await pool.query<{ id: string; ticket: string | null }>('SELECT id, ticket FROM cockpit.v_modul_wissen_idee ORDER BY id');
+      expect(gelesen.rows.map((zeile) => [zeile.id, zeile.ticket])).toEqual([
+        ['a-erledigt', 'https://beispiel.atlassian.net/browse/ABC-7'],
+        ['b-offen', null],
+        ['c-angenommen', null],
+        ['d-zurueckgezogen', null],
+        ['e-ohne', null],
+        ['f-fremd', null],
+        ['g-andere-kennung', null],
+        ['h-erneut', 'https://beispiel.atlassian.net/browse/ABC-8'],
+      ]);
+    });
+  });
+
   describe('Widget „Ideen warten auf Entscheidung“', () => {
     it('zählt nur Ideen ohne geltende Entscheidung, ohne gelöschte', async () => {
       await idee(pool, 'a-offen', { vor: '3 days' });
@@ -225,6 +295,7 @@ describe.skipIf(!testDatenbankUrl)('Modul „Wissen“ (echte Datenbank)', () =>
         expect((await client.query('SELECT id FROM cockpit.v_modul_wissen_idee')).rowCount).toBe(1);
         expect((await client.query('SELECT wert FROM cockpit.v_modul_wissen_widget_offen')).rowCount).toBe(1);
         expect((await client.query('SELECT version FROM wissen._migration')).rowCount).toBe(2);
+        expect((await client.query('SELECT id FROM cockpit.auftrag')).rowCount).toBe(0);
         await expect(client.query("UPDATE wissen.idee SET titel = 'x'")).rejects.toThrow(/permission denied/);
       } finally {
         await client.query('ROLLBACK');
@@ -294,6 +365,38 @@ describe.skipIf(!testDatenbankUrl)('Modul „Wissen“ (echte Datenbank)', () =>
       expect(html).toContain('Verwerfen');
       expect(html).toContain('Planen');
       expect(html).not.toContain('<script>x</script>');
+    });
+
+    it('die Liste filtert nach Stand und Bereich', async () => {
+      await idee(pool, 'b-geplant', { titel: 'Geplante Sache', status: 'geplant', bereich: 'betrieb' });
+      const nachStand = await seite('betriebs_admin', '/module/wissen?f_stand=Geplant');
+      expect(nachStand.html).toContain('Filtern');
+      expect(nachStand.html).toContain('Geplante Sache');
+      expect(nachStand.html).not.toContain('Suche &lt;b&gt;');
+      const nachBereich = await seite('betriebs_admin', '/module/wissen?f_bereich=Technik');
+      expect(nachBereich.html).toContain('Suche &lt;b&gt;');
+      expect(nachBereich.html).not.toContain('Geplante Sache');
+    });
+
+    it('„Ticket erzeugen“ steht nur an geplanten Ideen, solange das Modul Tickets die Fähigkeit anbietet', async () => {
+      await idee(pool, 'b-geplant', { status: 'geplant' });
+      expect((await seite('betriebs_admin', '/module/wissen/b-geplant')).html).not.toContain('Ticket erzeugen');
+      await ticketsModulEinspielen();
+      try {
+        expect((await seite('betriebs_admin', '/module/wissen/b-geplant')).html).toContain('Ticket erzeugen');
+        expect((await seite('betriebs_admin', '/module/wissen/a-offen')).html).not.toContain('Ticket erzeugen');
+        expect((await seite('betrieb_mitarbeiter', '/module/wissen/b-geplant')).html).not.toContain('Ticket erzeugen');
+      } finally {
+        await pool.query("UPDATE cockpit.modul SET aktiv = false, aktiv_seit = NULL WHERE kennung = 'tickets' AND aktiv");
+      }
+    });
+
+    it('die Detailseite verlinkt das Ticket eines erledigten Auftrags in neuem Tab', async () => {
+      await idee(pool, 'b-geplant', { status: 'geplant' });
+      await auftrag(pool, 'b-geplant', { schluessel: 'ABC-9' });
+      const { html } = await seite('betriebs_admin', '/module/wissen/b-geplant');
+      expect(html).toContain('href="https://beispiel.atlassian.net/browse/ABC-9"');
+      expect(html).toContain('noopener noreferrer');
     });
 
     it('ein Mitarbeiter ohne eigene Rolle sieht die Ideen, aber weder Erfassen noch Entscheiden', async () => {

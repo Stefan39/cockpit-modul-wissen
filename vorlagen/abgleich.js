@@ -23,6 +23,9 @@
  *   vor (wie in der Modul-View): sie wird dann nicht mehr geschrieben.
  * - **Änderung im Repo** ohne offene Entscheidung → nur `wissen.idee` (Status, Titel, Text). Das Cockpit selbst schreibt der
  *   Agent nie, auch keine Entscheidung.
+ * - **Ticketschlüssel** erledigter Aufträge (`?von=wissen`) → Frontmatter `tickets` der Datei, rein ergänzend: kein anderes
+ *   Feld, kein `updated`, kein Verlaufseintrag. Geschrieben wird nur in eine seit dem letzten Abgleich unveränderte Datei
+ *   (sonst erst übernehmen, im nächsten Lauf eintragen) und nie neben einem Konflikt (E9).
  * - **Datei verschwunden** → Zeile markiert (`geloescht_am`, `geloescht_von`), nie gelöscht.
  */
 
@@ -35,8 +38,10 @@
  * }} IdeeZeile
  * @typedef {{ id: string, werte: Record<string, string>, von: { id: string, name: string }, am: string }} Erfassung
  * @typedef {{ id: string, wert: string, von: string, am: string, begruendung: string | null }} Entscheidung
+ * @typedef {{ id: string, vorgang_id: string, faehigkeit: string, schluessel: string, url: string, erledigt_am: string }} Auftrag
  * @typedef {{
- *   repoDateien: RepoDatei[], ideen: IdeeZeile[], erfassungen: Erfassung[], entscheidungen: Entscheidung[], jetzt: string
+ *   repoDateien: RepoDatei[], ideen: IdeeZeile[], erfassungen: Erfassung[], entscheidungen: Entscheidung[],
+ *   auftraege?: Auftrag[], jetzt: string
  * }} Eingabe
  * @typedef {{ idee: string, pfad: string, inhalt: string, sha: string | null, neuer_sha: string, nachricht: string }} Commit
  * @typedef {{ idee: string, erfassung: string, vorgang_id: string }} Quittung
@@ -60,6 +65,8 @@ const MAX_TEXT = 10000;
 const MAX_PFAD = 300;
 /** Höchstzahl der Entscheidungen, die `GET /intern/vorgaenge/entscheidungen` liefert. */
 const MAX_ENTSCHEIDUNGEN = 500;
+/** Form eines Jira-Schlüssels. Nur was so aussieht, kommt in eine Datei. */
+const TICKET_SCHLUESSEL = /^[A-Z][A-Z0-9_]{1,19}-[1-9][0-9]{0,9}$/;
 
 /** Repo-Status (englisch, wie in `~/Wissen`) → Wert im Cockpit. */
 const STATUS_NACH_COCKPIT = /** @type {Record<string, string>} */ ({
@@ -466,6 +473,141 @@ export function frontmatterSchreiben(daten, rumpf, roh = {}) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Feld `tickets`: nur ergänzen. Die vorhandenen Zeilen bleiben stehen, soweit die Schreibweise das zulässt.
+
+/**
+ * Stelle der schließenden `]` einer Liste in eckigen Klammern; -1, wenn sie fehlt oder die Liste verschachtelt ist.
+ * @param {string} text beginnt mit `[`
+ */
+function flussEnde(text) {
+  /** @type {string | null} */
+  let quote = null;
+  for (let i = 1; i < text.length; i += 1) {
+    const z = text[i] ?? '';
+    if (quote !== null) {
+      if (z === '\\' && quote === '"') i += 1;
+      else if (z === quote) quote = null;
+    } else if (z === '"' || z === "'") quote = z;
+    else if (z === ']') return i;
+    else if (z === '[' || z === '{') return -1;
+  }
+  return -1;
+}
+
+/**
+ * @param {string[]} bestand
+ * @param {string[]} schluessel
+ */
+function fehlende(bestand, schluessel) {
+  const da = new Set(bestand.map((w) => w.trim().toUpperCase()));
+  return schluessel.filter((s) => !da.has(s));
+}
+
+/**
+ * Die neuen Zeilen für das Feld `tickets`.
+ * @param {string} kopf Wert nach `tickets:`
+ * @param {string[]} folge Zeilen des Felds danach, ohne Leer- und Kommentarzeilen
+ * @param {string[]} schluessel
+ * @returns {{ kopf: string | null, anhang: string[], neu: string[] } | null} `kopf: null` = Kopfzeile bleibt;
+ *   `null` = Schreibweise, die sich nicht sicher ergänzen lässt
+ */
+function ticketsErgaenzen(kopf, folge, schluessel) {
+  const text = kopf.trim();
+  if (text.startsWith('[')) {
+    const ende = flussEnde(text);
+    const rest = text.slice(ende + 1);
+    if (ende < 0 || folge.length > 0 || !/^([ \t]+#.*)?$/.test(rest)) return null;
+    const innen = text.slice(1, ende).replace(/[ \t]*,?[ \t]*$/, '');
+    const neu = fehlende(flussListeLesen(innen), schluessel);
+    return { kopf: `tickets: [${[...(innen.trim() === '' ? [] : [innen]), ...neu].join(', ')}]${rest}`, anhang: [], neu };
+  }
+  const ohneWert = /^(null|~)?[ \t]*(#.*)?$/i.exec(text);
+  if (ohneWert !== null) {
+    if (folge.length === 0) {
+      const kommentar = ohneWert[2] === undefined ? '' : ` ${ohneWert[2]}`;
+      return { kopf: `tickets: [${schluessel.join(', ')}]${kommentar}`, anhang: [], neu: schluessel };
+    }
+    // Blockliste: nur gleich eingerückte, einfache Einträge.
+    const einzug = /^([ \t]*)-/.exec(folge[0] ?? '')?.[1];
+    if (einzug === undefined || (ohneWert[1] ?? '') !== '') return null;
+    /** @type {string[]} */
+    const bestand = [];
+    for (const zeile of folge) {
+      const eintrag = /^([ \t]*)-[ \t]+(.*)$/.exec(zeile);
+      if (eintrag === null || eintrag[1] !== einzug) return null;
+      bestand.push(skalarLesen(eintrag[2] ?? ''));
+    }
+    const neu = fehlende(bestand, schluessel);
+    return { kopf: null, anhang: neu.map((s) => `${einzug}- ${s}`), neu };
+  }
+  if (folge.length > 0 || /^[{|>&*!]/.test(text)) return null;
+  const bestand = skalarLesen(text)
+    .split(',')
+    .map((w) => w.trim())
+    .filter((w) => w !== '');
+  const neu = fehlende(bestand, schluessel);
+  const kommentar = /[ \t]+#[^"']*$/.exec(text)?.[0] ?? '';
+  return { kopf: `tickets: ${wertSchreiben([...bestand, ...neu])}${kommentar}`, anhang: [], neu };
+}
+
+/**
+ * Ergänzt fehlende Schlüssel im Frontmatter-Feld `tickets` und lässt alles andere stehen (auch BOM und Zeilenenden).
+ * @param {string} inhalt
+ * @param {string[]} schluessel geprüfte Ticketschlüssel
+ * @returns {{ inhalt: string, neu: string[] } | null} `neu: []` = alle stehen schon dort; `null` = Schreibweise des Felds,
+ *   die sich nicht sicher ergänzen lässt
+ */
+export function ticketsEintragen(inhalt, schluessel) {
+  const bom = inhalt.startsWith('\ufeff') ? '\ufeff' : '';
+  const umbruch = inhalt.includes('\r\n') ? '\r\n' : '\n';
+  const zeilen = inhalt.slice(bom.length).split(/\r\n?|\n/);
+  const fertig = () => bom + zeilen.join(umbruch);
+  const ende = zeilen[0] === '---' ? zeilen.findIndex((z, i) => i > 0 && (z === '---' || z === '...')) : -1;
+  if (ende < 0) {
+    zeilen.unshift('---', `tickets: [${schluessel.join(', ')}]`, '---');
+    return { inhalt: fertig(), neu: schluessel };
+  }
+  let start = -1;
+  for (let i = 1; i < ende; i += 1) {
+    if (SCHLUESSEL_ZEILE.exec(zeilen[i] ?? '')?.[1] === 'tickets') start = i;
+  }
+  if (start < 0) {
+    zeilen.splice(ende, 0, `tickets: [${schluessel.join(', ')}]`);
+    return { inhalt: fertig(), neu: schluessel };
+  }
+  /** @type {string[]} */
+  const folge = [];
+  let letzte = start;
+  for (let i = start + 1; i < ende && !SCHLUESSEL_ZEILE.test(zeilen[i] ?? ''); i += 1) {
+    const zeile = zeilen[i] ?? '';
+    if (zeile.trim() === '' || zeile.trim().startsWith('#')) continue;
+    folge.push(zeile);
+    letzte = i;
+  }
+  const aenderung = ticketsErgaenzen(SCHLUESSEL_ZEILE.exec(zeilen[start] ?? '')?.[2] ?? '', folge, schluessel);
+  if (aenderung === null) return null;
+  if (aenderung.neu.length === 0) return { inhalt, neu: [] };
+  zeilen.splice(letzte + 1, 0, ...aenderung.anhang);
+  if (aenderung.kopf !== null) zeilen[start] = aenderung.kopf;
+  return { inhalt: fertig(), neu: aenderung.neu };
+}
+
+/**
+ * Die Schlüssel erledigter Aufträge „Ticket erzeugen“ je Idee, ältester zuerst. Die API liefert jüngste zuerst.
+ * @param {Auftrag[]} auftraege
+ */
+function ticketsJeIdee(auftraege) {
+  /** @type {Map<string, string[]>} */
+  const je = new Map();
+  for (const a of [...auftraege].reverse()) {
+    if (a.faehigkeit !== 'ticket' || typeof a.schluessel !== 'string' || !TICKET_SCHLUESSEL.test(a.schluessel)) continue;
+    const liste = je.get(a.vorgang_id) ?? [];
+    if (!liste.includes(a.schluessel)) je.set(a.vorgang_id, [...liste, a.schluessel]);
+  }
+  return je;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Rumpf: Beschreibung und Abschnitt `## Verlauf`
 
 const VERLAUF_KOPF = /^## Verlauf[ \t]*$/;
@@ -745,6 +887,7 @@ export function planen(eingabe) {
   // 3. Jede Datei: geltende Entscheidung (oder ihre Rücknahme) schreiben, Konflikt melden oder die Zeile nachziehen.
   // Ist die Liste der Entscheidungen voll (Grenze der API), fehlt eine nicht sicher wegen Rücknahme: dann keine Rücknahme.
   const listeVollstaendig = (eingabe.entscheidungen ?? []).length < MAX_ENTSCHEIDUNGEN;
+  const tickets = ticketsJeIdee(eingabe.auftraege ?? []);
   for (const d of dateien) {
     const id = idNachPfad.get(d.pfad) ?? '';
     const alt = zeileNachId.get(id);
@@ -767,9 +910,19 @@ export function planen(eingabe) {
     }
     const unveraendert = alt !== undefined && alt.blob_sha !== null && alt.blob_sha === ausRepo.blob_sha && alt.geloescht_am === null;
 
+    const schluessel = tickets.get(id);
+    /** @param {string} inhalt */
+    const mitTickets = (inhalt) => {
+      if (schluessel === undefined) return null;
+      const ergebnis = ticketsEintragen(inhalt, schluessel);
+      if (ergebnis === null) plan.hinweise.push(`${d.pfad}: Feld „tickets“ nicht ergänzt (${schluessel.join(', ')}), Schreibweise unbekannt`);
+      return ergebnis;
+    };
+
     if (aktion !== null && unveraendert) {
       const { daten, rumpf, roh } = frontmatterLesen(d.inhalt);
-      const inhalt = frontmatterSchreiben({ ...daten, status: statusNachRepo(aktion.ziel) ?? 'open', updated: datum(jetzt) }, verlaufAnhaengen(rumpf, aktion.eintraege.join('\n')), roh);
+      const entschieden = frontmatterSchreiben({ ...daten, status: statusNachRepo(aktion.ziel) ?? 'open', updated: datum(jetzt) }, verlaufAnhaengen(rumpf, aktion.eintraege.join('\n')), roh);
+      const inhalt = mitTickets(entschieden)?.inhalt ?? entschieden;
       const neu = { pfad: d.pfad, sha: blobSha(inhalt), inhalt };
       const ae = aktion.e;
       let betreff;
@@ -801,6 +954,17 @@ export function planen(eingabe) {
         plan.upserts.push({ ...basis, konflikt: marke });
         plan.ereignisse.push({ idee: id, rumpf: { schluessel: `${MODUL}.konflikt`, daten: { titel: ereignisTitel(ausRepo.titel), idee: id } } });
       }
+      continue;
+    }
+
+    // Nur in eine unveränderte Datei; sonst übernimmt dieser Lauf die Änderung und der nächste trägt ein.
+    const eingetragen = aktion === null && unveraendert ? mitTickets(d.inhalt) : null;
+    if (eingetragen !== null && eingetragen.neu.length > 0) {
+      const neu = { pfad: d.pfad, sha: blobSha(eingetragen.inhalt), inhalt: eingetragen.inhalt };
+      const betreff = `%t Ticket ${eingetragen.neu.join(', ')} eingetragen`;
+      const warum = 'Im Cockpit wurde zu dieser Idee ein Ticket erzeugt; der Schlüssel steht damit auch im Repo.';
+      plan.commits.push({ idee: id, pfad: d.pfad, inhalt: neu.inhalt, sha: d.sha, neuer_sha: neu.sha, nachricht: nachricht(ausRepo.titel, betreff, warum) });
+      plan.upserts.push(zeileAusDatei(neu, id, alt, ausRepo.erstellt_von_konto));
       continue;
     }
 

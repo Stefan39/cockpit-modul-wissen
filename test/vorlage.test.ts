@@ -96,7 +96,7 @@ describe('Vorlage wissen-sync', () => {
     for (const name of ['Forgejo Ordner lesen', 'Datei lesen', 'Forgejo schreiben']) {
       expect(knoten(name).credentials).toEqual({ httpHeaderAuth: { name: 'Forgejo wissen-sync' } });
     }
-    for (const name of ['Erfassungen lesen', 'Entscheidungen lesen', 'Quittieren', 'Ereignis senden']) {
+    for (const name of ['Erfassungen lesen', 'Entscheidungen lesen', 'Aufträge lesen', 'Quittieren', 'Ereignis senden']) {
       expect(knoten(name).credentials).toEqual({ httpHeaderAuth: { name: 'Cockpit wissen-sync' } });
     }
   });
@@ -124,7 +124,7 @@ describe('Vorlage wissen-sync', () => {
     // Base64 statt JSON: n8n zerlegt den Parameter nicht an Kommas.
     expect((knoten('Idee speichern').parameters.options as Record<string, unknown>).queryReplacement).toBe("={{ $('Plan').item.json.upsert_base64 }}");
     expect(knoten('Idee speichern').parameters.query).toContain("convert_from(decode($1, 'base64'), 'UTF8')::jsonb");
-    for (const name of ['Erfassungen lesen', 'Entscheidungen lesen']) {
+    for (const name of ['Erfassungen lesen', 'Entscheidungen lesen', 'Aufträge lesen']) {
       expect(knoten(name).executeOnce).toBe(true);
     }
   });

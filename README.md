@@ -3,11 +3,14 @@
 Offenes Modul für das [Cockpit](https://github.com/Stefan39/cockpit): Ideen erfassen, über sie entscheiden und sie mit einem
 Git-Repo abgleichen. Eine Idee ist eine Datei `ideen/<slug>.md`; ein Agent gleicht das Repo mit dem Fachschema `wissen` ab, das
 Cockpit zeigt die Ideen als Liste mit Detailseite, nimmt neue entgegen (Eingriff „Erfassen“) und hält Entscheidungen mit
-Begründung fest (Eingriff „Entscheiden“).
+Begründung fest (Eingriff „Entscheiden“). An einer geplanten Idee erzeugt der Knopf „Ticket erzeugen“ ein Ticket beim
+Modul „Tickets“ (Eingriff „Beauftragen“); der Link steht danach an der Idee, der Schlüssel im Repo. Die Liste lässt sich nach
+Stand und Bereich filtern.
 
 ## Voraussetzungen
 
-- Cockpit **2.1.0** oder neuer
+- Cockpit **2.6.0** oder neuer
+- für „Ticket erzeugen“: das Modul „Tickets“ (`cockpit-modul-tickets`), sonst fehlt nur der Knopf
 - n8n für den Agenten `wissen-sync` (Vorlage `vorlagen/wissen-sync.n8n.json`)
 - Forgejo oder Gitea **1.20** oder neuer (API `POST /repos/{owner}/{repo}/contents`) für das Ideen-Repo; GitHub wird nicht
   unterstützt

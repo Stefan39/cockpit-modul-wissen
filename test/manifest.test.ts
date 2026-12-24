@@ -30,7 +30,7 @@ describe('Manifest cockpit-modul.yaml', () => {
   it('passt zur installierten Kernversion und zum Paket', () => {
     const manifest = geprueft();
     expect(satisfies(KERN_VERSION, manifest.kern)).toBe(true);
-    expect(manifest.kern).toBe('>=2.1.0');
+    expect(manifest.kern).toBe('>=2.6.0');
     expect(manifest.version).toBe(PAKET.version);
     expect(manifest.lizenz).toBe(PAKET.license);
   });
@@ -41,19 +41,42 @@ describe('Manifest cockpit-modul.yaml', () => {
     expect(manifest.art).toBe('fach');
     const ansicht = manifest.ansicht;
     expect(ansicht?.ansicht).toBe('liste-detail');
-    expect(ansicht?.eingriffe).toEqual(['erfassen', 'entscheiden']);
+    expect(ansicht?.eingriffe).toEqual(['erfassen', 'entscheiden', 'beauftragen']);
     expect(ansicht?.fach).toEqual({ schema: 'wissen', mindestens: 2 });
     expect(ansicht?.rollen).toEqual(['betriebs_admin', 'betrieb_mitarbeiter']);
   });
 
   it('bindet Erfassen und Entscheiden an die eigenen Rechte', () => {
     const manifest = geprueft();
-    expect(manifest.rechte.map((recht) => recht.kennung)).toEqual(['ideen_erfassen', 'ideen_entscheiden']);
+    expect(manifest.rechte.map((recht) => recht.kennung)).toEqual(['ideen_erfassen', 'ideen_entscheiden', 'ticket_erzeugen']);
     expect(manifest.ansicht?.erfassen?.recht).toBe('ideen_erfassen');
     expect(manifest.ansicht?.entscheidung?.recht).toBe('ideen_entscheiden');
     expect(manifest.ansicht?.entscheidung?.aufgabe).toBe(true);
     expect(manifest.ansicht?.entscheidung?.hinweis).toContain('erledigt');
     expect(manifest.widgets.map((widget) => [widget.kennung, widget.recht, widget.quelle.view])).toEqual([['offen', 'ideen_entscheiden', 'v_modul_wissen_widget_offen']]);
+  });
+
+  it('beauftragt „Ticket erzeugen“ beim Modul Tickets, nur an geplanten Ideen', () => {
+    const [eintrag, ...rest] = geprueft().ansicht?.auftraege ?? [];
+    expect(rest).toEqual([]);
+    expect(eintrag).toMatchObject({
+      kennung: 'ticket',
+      an: 'tickets.ticket',
+      label: 'Ticket erzeugen',
+      recht: 'ticket_erzeugen',
+      wenn: { spalte: 'stand', werte: ['Geplant'] },
+      titel: 'titel',
+      beschreibung: 'beschreibung',
+      domains: ['atlassian.net'],
+    });
+    // Genau das Wort, das die View in `stand` liefert.
+    expect(readFileSync(VIEW_DATEIEN[0], 'utf8')).toContain("WHEN 'geplant' THEN 'Geplant'");
+  });
+
+  it('filtert nach Stand und Bereich; der Ticketlink führt nur auf atlassian.net', () => {
+    const ansicht = geprueft().ansicht;
+    expect(ansicht?.filter).toEqual(['stand', 'bereich']);
+    expect(ansicht?.spalten.find((spalte) => spalte.name === 'ticket')).toMatchObject({ format: 'link', domains: ['atlassian.net'] });
   });
 
   it('verlangt eine Begründung genau bei „nicht ausgereift“ und „verworfen“ (F3)', () => {

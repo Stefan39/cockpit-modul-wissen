@@ -8,6 +8,7 @@ import { forgejoAnfrage, planen, repoDateienAus, schritte, upsertParameter } fro
 /** @typedef {import('../abgleich.js').IdeeZeile} IdeeZeile */
 /** @typedef {import('../abgleich.js').Erfassung} Erfassung */
 /** @typedef {import('../abgleich.js').Entscheidung} Entscheidung */
+/** @typedef {import('../abgleich.js').Auftrag} Auftrag */
 
 export function knoten() {
   const einstellungen = $('Einstellungen').first().json;
@@ -20,7 +21,11 @@ export function knoten() {
   );
   const erfassungen = /** @type {Erfassung[]} */ ($('Erfassungen lesen').first().json.erfassungen ?? []);
   const entscheidungen = /** @type {Entscheidung[]} */ ($('Entscheidungen lesen').first().json.entscheidungen ?? []);
-  const plan = planen({ repoDateien, ideen, erfassungen, entscheidungen, jetzt: new Date().toISOString() });
+  // Nicht lesbar: ohne Ticketschlüssel weiter, „Aufträge gescheitert?“ beendet den Lauf danach als gestört.
+  const antwort = $('Aufträge lesen').first().json;
+  const body = /** @type {{ auftraege?: Auftrag[] }} */ (antwort.body ?? {});
+  const auftraege = antwort.statusCode === 200 && Array.isArray(body.auftraege) ? body.auftraege : [];
+  const plan = planen({ repoDateien, ideen, erfassungen, entscheidungen, auftraege, jetzt: new Date().toISOString() });
   const ziel = { zweig: String(einstellungen.zweig), autorEmail: String(einstellungen.autorEmail) };
   return schritte(plan).map((s) => ({
     json: { ...s, forgejo: s.commit === null ? null : forgejoAnfrage(s.commit, ziel), upsert_base64: upsertParameter(s.upsert) },

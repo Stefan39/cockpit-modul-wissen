@@ -6,7 +6,8 @@ Repo und Cockpit alle paar Minuten ab.
 
 ## Die Liste
 
-Die Liste zeigt je Idee Titel, Bereich und Stand, oben die, über die noch niemand entschieden hat.
+Die Liste zeigt je Idee Titel, Bereich und Stand, oben die, über die noch niemand entschieden hat. Über der Liste lässt sie
+sich nach **Stand** und **Bereich** filtern: Werte wählen, **Filtern**; **Filter aufheben** zeigt wieder alles.
 
 | Punkt | Stand | Bedeutung |
 | --- | --- | --- |
@@ -52,9 +53,21 @@ protokolliert, die Begründung steht im Verlauf der Idee und kommt mit dem näch
 Offene Ideen stehen für Sie außerdem als Aufgabe unter **Freigaben**, und das Widget **Ideen warten auf Entscheidung** auf der
 Übersicht zählt sie.
 
+## Ein Ticket erzeugen
+
+An einer Idee mit dem Stand **Geplant** zeigt die Detailseite den Knopf **Ticket erzeugen**, wenn Sie das Recht „Ticket
+erzeugen“ haben und das Modul „Tickets“ eingerichtet ist. Titel und Beschreibung der Idee, wie sie beim Klick sind, werden zum
+Ticket. Spätere Änderungen an der Idee ändern das Ticket nicht.
+
+- Das Modul „Tickets“ legt das Ticket an, meist innerhalb weniger Minuten. Danach steht der Link an der Idee (öffnet in neuem
+  Tab), und kurz darauf steht der Ticketschlüssel auch in der Datei im Repo.
+- **Zurückziehen** geht, solange der Auftrag noch nicht angenommen ist. Danach ist er auch erneut möglich. Nach der Annahme
+  lässt er sich nicht mehr zurückziehen; das Ticket schließen Sie dann im Ticketsystem.
+- Je Idee gibt es ein Ticket: ist es erzeugt, bleibt der Knopf weg.
+
 ## Wer was sieht
 
 - Die Liste sehen Betriebs-Admins und Mitarbeiter.
-- Erfassen und Entscheiden hängen an den beiden Rechten. Ein Betriebs-Admin hat beide; ein Mitarbeiter bekommt sie über eine
-  eigene Rolle, die ein Betriebs-Admin vergibt. Ohne das Recht fehlen Knopf und Entscheidungskarte; Verlauf und Begründungen
-  sieht trotzdem jeder, der die Idee sieht.
+- Erfassen, Entscheiden und „Ticket erzeugen“ hängen an je einem Recht. Ein Betriebs-Admin hat alle drei; ein Mitarbeiter
+  bekommt sie über eine eigene Rolle, die ein Betriebs-Admin vergibt. Ohne das Recht fehlen Knopf und Entscheidungskarte;
+  Verlauf, Begründungen und den Ticketlink sieht trotzdem jeder, der die Idee sieht.

@@ -8,16 +8,13 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import type { Zugang } from '@stefan39/cockpit/auth/berechtigung';
-import type { SitzungLesen } from '@stefan39/cockpit/auth/zwei-faktor-tor';
-import { buildApp } from '@stefan39/cockpit/server/app';
 import { fachMigrationenEinspielen } from '@stefan39/cockpit/testen/fach-migrationen';
 import { testDatenbankUrl } from '@stefan39/cockpit/testen/testdatenbank';
 import { VORLAGE_DATEI } from '../scripts/vorlage-bauen.mjs';
-import { antwort, forgejo } from './forgejo.js';
+import { agentenApi, ideenDatei, konsolenToken, seite, vorlageLaufen } from './cockpit.js';
 import { auftrag, entscheiden, idee, kontoAnlegen, KONTO, zuruecknehmen } from './hilfen.js';
 import { adresseAls, instanzAnlegen, KENNUNG, psqlEinsetzen, type Instanz } from './instanz.js';
-import { ausfuehren, type Anfrage, type Antwort, type Workflow } from './n8n.js';
+import type { Anfrage, Antwort, Workflow } from './n8n.js';
 import { COMMIT, paketLesen } from './paket.js';
 
 const ALT = 'test/fixtures/0.2.1';
@@ -57,52 +54,13 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
     expect(await instanz.installieren(paketLesen())).toEqual({ ok: true });
   }
 
-  const app = (): ReturnType<typeof buildApp> => {
-    const zugang: Zugang = { angemeldet: true, rolle: 'betriebs_admin', zweiterFaktorAktiv: true, benutzerId: KONTO };
-    const sitzungLesen: SitzungLesen = () => Promise.resolve({ sitzungVorhanden: true, zweiterFaktorAktiv: true });
-    return buildApp({ nodeEnv: 'test' }, { pool, leser: instanz.leser, jetzt: () => new Date(), sitzungLesen, zugangLesen: () => Promise.resolve(zugang) });
-  };
-
-  async function seite(url: string): Promise<{ status: number; html: string }> {
-    const server = app();
-    try {
-      await server.ready();
-      const gelesen = await server.inject({ method: 'GET', url, headers: { host: 'cockpit.example.org' } });
-      return { status: gelesen.statusCode, html: gelesen.body };
-    } finally {
-      await server.close();
-    }
-  }
-
-  /** Die echte Agenten-API des Kerns, mit einem echten Token. */
+  /** Mit einem Token vom Server-Kommando, wie ihn eine Instanz vor 0.4.0 hat. */
   async function api(anfrage: Anfrage): Promise<Antwort> {
-    if (token === '') {
-      const erzeugt = await instanz.befehl(['api-token-erzeugen', '--name', `wissen-sync-${String(Date.now())}`, '--scope', 'vorgang_lesen', '--scope', 'modul_schreiben']);
-      token = /cpk_[A-Za-z0-9_-]+/.exec(erzeugt.ausgabe)?.[0] ?? '';
-      expect([erzeugt.code, token === '']).toEqual([0, false]);
-    }
-    const server = app();
-    try {
-      await server.ready();
-      const gelesen = await server.inject({
-        method: anfrage.methode as 'GET' | 'POST',
-        url: anfrage.url.pathname + anfrage.url.search,
-        headers: { host: 'cockpit.example.org', authorization: `Bearer ${token}`, ...(anfrage.rumpf === undefined ? {} : { 'content-type': 'application/json' }) },
-        ...(anfrage.rumpf === undefined ? {} : { payload: anfrage.rumpf }),
-      });
-      return antwort(gelesen.json(), gelesen.statusCode);
-    } finally {
-      await server.close();
-    }
+    token ||= await konsolenToken(instanz);
+    return agentenApi(instanz, token, anfrage);
   }
 
-  async function lauf(vorlage: Workflow, agent: pg.Pool | pg.Client): Promise<void> {
-    await ausfuehren(vorlage, {
-      lauf: '1',
-      http: (anfrage) => (anfrage.url.hostname === 'forgejo.example' ? Promise.resolve(forgejo(dateien, anfrage)) : api(anfrage)),
-      sql: async (query, parameter) => (await agent.query<Record<string, unknown>>(query, parameter)).rows,
-    });
-  }
+  const lauf = (vorlage: Workflow, agent: pg.Pool | pg.Client): Promise<void> => vorlageLaufen(vorlage, { dateien, api, agent });
 
   /** Liste und Widget, wie sie in diesem Schema stehen. */
   async function inhalte(db: pg.Pool | pg.PoolClient, schema: 'cockpit' | 'wissen'): Promise<[Zeile[], Record<string, unknown>[]]> {
@@ -153,7 +111,7 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
       await installieren();
       await idee(pool, 'a-offen', { titel: 'Erste Idee' });
       expect(await modulZeile()).toEqual([
-        { version: 1, aktiv: true, paket_version: '0.3.0', view_schema: 'wissen', herkunft: `github.com/Stefan39/cockpit-modul-wissen@${COMMIT}` },
+        { version: 1, aktiv: true, paket_version: '0.4.0', view_schema: 'wissen', herkunft: `github.com/Stefan39/cockpit-modul-wissen@${COMMIT}` },
       ]);
       const gebucht = await pool.query('SELECT version, herkunft, angewendet_von FROM wissen._migration ORDER BY version');
       expect(gebucht.rows).toEqual([1, 2, 3].map((version) => ({ version, herkunft: `github.com/Stefan39/cockpit-modul-wissen@${COMMIT}`, angewendet_von: 'wissen_modul' })));
@@ -167,7 +125,7 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
         }
       }
       for (const url of ['/module/wissen', '/module/wissen/a-offen', '/widget/wissen.offen']) {
-        const { status, html } = await seite(url);
+        const { status, html } = await seite(instanz, url);
         expect([url, status]).toEqual([url, 200]);
         expect(html).toContain(url.startsWith('/widget') ? 'Ohne Entscheidung' : 'Erste Idee');
       }
@@ -243,8 +201,6 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
       }
     }
 
-    const datei = (titel: string, status = 'open'): string => `---\ntitle: ${titel}\nstatus: ${status}\n---\n\nText zu ${titel}.\n`;
-
     async function erfassen(titel: string): Promise<void> {
       await pool.query(`INSERT INTO cockpit.erfassung (modul_kennung, werte, erfasst_von) VALUES ('wissen', $1, $2)`, [JSON.stringify({ titel, bereich: 'Technik' }), KONTO]);
     }
@@ -252,9 +208,9 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
     /** Der Bestand, wie ihn die alte Vorlage in mehreren Läufen hinterlässt, mit noch nicht Übernommenem am Ende. */
     async function datenAnlegen(): Promise<void> {
       for (const name of ['offen', 'geplant', 'unreif', 'verworfen', 'zurueck', 'wieder', 'spaet', 'konflikt', 'repo-geplant', 'weg']) {
-        dateien.set(`ideen/${name}.md`, datei(name, name === 'repo-geplant' ? 'planned' : 'open'));
+        dateien.set(`ideen/${name}.md`, ideenDatei(name, name === 'repo-geplant' ? 'planned' : 'open'));
       }
-      dateien.set('ideen/erledigt.md', datei('erledigt', 'done'));
+      dateien.set('ideen/erledigt.md', ideenDatei('erledigt', 'done'));
       await erfassen('Erfasst');
       await alsAltemAgenten(async () => {
         await lauf(ALTE_VORLAGE, agent);
@@ -304,8 +260,8 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
       const vorher = await alteInhalte();
       await instanz.einrichten(['wissen']);
       expect(await alteInhalte()).toEqual(vorher);
-      expect((await seite('/module/wissen')).html).toContain('repo-geplant');
-      dateien.set('ideen/neu-danach.md', datei('neu danach'));
+      expect((await seite(instanz, '/module/wissen')).html).toContain('repo-geplant');
+      dateien.set('ideen/neu-danach.md', ideenDatei('neu danach'));
       await alsAltemAgenten(() => lauf(ALTE_VORLAGE, agent));
       expect((await alteInhalte())[0].map((z) => z.id)).toContain('neu-danach');
     });
@@ -327,9 +283,9 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
       ]);
       expect(await modulZeile()).toEqual([
         expect.objectContaining({ version: 1, aktiv: false, view_schema: null }),
-        expect.objectContaining({ version: 2, aktiv: true, paket_version: '0.3.0', view_schema: 'wissen' }),
+        expect.objectContaining({ version: 2, aktiv: true, paket_version: '0.4.0', view_schema: 'wissen' }),
       ]);
-      dateien.set('ideen/neu-danach.md', datei('neu danach'));
+      dateien.set('ideen/neu-danach.md', ideenDatei('neu danach'));
       await erfassen('Noch eine');
       await alsAltemAgenten(() => lauf(ALTE_VORLAGE, agent));
       expect((await inhalte(instanz.leser as pg.Pool, 'wissen'))[0].map((z) => z.id)).toEqual(expect.arrayContaining(['neu-danach', 'noch-eine']));
@@ -370,12 +326,12 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
       await alsAltemAgenten(() => lauf(NEU, agent));
       expect(await zeilenAlt()).toEqual(danach);
       await installieren();
-      expect((await seite('/module/wissen/geplant')).html).toContain('href="https://beispiel.atlassian.net/browse/ABC-7"');
+      expect((await seite(instanz, '/module/wissen/geplant')).html).toContain('href="https://beispiel.atlassian.net/browse/ABC-7"');
     });
 
     it('eine zurückgenommene Entscheidung, die der Agent nie sah, verjüngt die Zeile nicht mehr (Grenze der API)', async () => {
       await vonHandEinrichten();
-      dateien.set('ideen/fluechtig.md', datei('flüchtig'));
+      dateien.set('ideen/fluechtig.md', ideenDatei('flüchtig'));
       await alsAltemAgenten(() => lauf(ALTE_VORLAGE, agent));
       await entscheiden(pool, 'fluechtig', 'verworfen');
       await zuruecknehmen(pool, 'fluechtig');
@@ -405,7 +361,7 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
       expect(rechte.rows).toEqual([{ schema: false, idee: false, migration: false }]);
       await alsAltemAgenten(() => lauf(NEU, agent));
       await installieren();
-      expect((await seite('/module/wissen')).html).toContain('repo-geplant');
+      expect((await seite(instanz, '/module/wissen')).html).toContain('repo-geplant');
     });
   });
 

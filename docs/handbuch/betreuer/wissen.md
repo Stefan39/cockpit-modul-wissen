@@ -1,6 +1,6 @@
 # Modul „Wissen“ einrichten (Betreuer)
 
-Voraussetzung: Cockpit **2.8.0** oder neuer (`kern: ">=2.8.0"` im Manifest) mit eingerichtetem
+Voraussetzung: Cockpit **2.10.0** oder neuer (`kern: ">=2.10.0"` im Manifest) mit eingerichtetem
 [Installer](https://github.com/Stefan39/cockpit/blob/main/docs/handbuch/betreuer/ersteinrichtung.md#installer-einrichten-freiwillig);
 für „Ticket erzeugen“ zusätzlich das Modul „Tickets“ (`cockpit-modul-tickets`, Fähigkeit `ticket`). Der Installer legt Schema,
 Tabellen, Views und Datenbankrollen an; die Daten schreibt der Agent. Das Cockpit selbst schreibt nie in `wissen.*`.
@@ -8,8 +8,8 @@ Tabellen, Views und Datenbankrollen an; die Daten schreibt der Agent. Das Cockpi
 Der Agent `wissen-sync` ist ein n8n-Workflow (unten „Abgleich“). Ohne ihn kommen keine Ideen an, und Entscheidungen stehen
 nicht in der Liste.
 
-Von Hand eingerichtet (bis Version 0.2.1)? Dann weiter bei [„Von 0.2.1 umsteigen“](#von-021-umsteigen). Das Einrichten ohne
-Installer beschreibt nur noch
+Schon mit 0.3.0 installiert? Dann weiter bei [„Von 0.3.0 auf 0.4.0“](#von-030-auf-040). Von Hand eingerichtet (bis Version
+0.2.1)? Dann weiter bei [„Von 0.2.1 umsteigen“](#von-021-umsteigen). Das Einrichten ohne Installer beschreibt nur noch
 [der Stand 0.2.1](https://github.com/Stefan39/cockpit-modul-wissen/blob/fe298a6/docs/handbuch/betreuer/wissen.md).
 
 ## Aufbau
@@ -59,54 +59,90 @@ im Cockpit unter **Verwaltung → Module → Modul hinzufügen**:
 | Feld | Wert |
 | --- | --- |
 | Adresse | `https://github.com/Stefan39/cockpit-modul-wissen` |
-| Version | `0.3.0` |
+| Version | `0.4.0` |
 
 **Paket prüfen**, dann **Installation beantragen**. Wer freigibt, steht im
 [Admin-Handbuch des Cockpits](https://github.com/Stefan39/cockpit/blob/main/docs/handbuch/admin/module.md). Spätere Versionen
 installieren Sie genauso; das Passwort des Agenten bleibt dabei. Danach: Rechte an Mitarbeiter vergeben (Handbuch Admin), auf
 der Betreiber-Instanz die Betreuer-Freigabe setzen.
 
-### 2. Zugänge für den Agenten
+### 2. Einrichten im Cockpit
 
-Das Passwort der Datenbankrolle `wissen_agent` (sie liest und schreibt nur `wissen.idee`, kein `DELETE`, nichts in `cockpit`):
+Unter **Verwaltung → Module** beim Modul „Wissen“ auf **Einrichten**:
 
-```bash
-docker compose exec cockpit-installer node dist/cli/index.js agent-zugang wissen
-```
+1. **Domain des Ticketsystems:** vorbelegt mit `atlassian.net`. Liegt Ihr Ticketsystem woanders, tragen Sie seine Domain ein
+   und speichern Sie (siehe [„Ticketsystem“](#ticketsystem)).
+2. **Vorlage herunterladen** (`wissen-sync.n8n.json`), Import unter [„Einrichten in n8n“](#einrichten-in-n8n).
+3. **Token erzeugen.** Es erscheint **genau einmal**, gilt nur für das Modul „Wissen“ und hat genau die Rechte, die der Agent
+   braucht (`vorgang_lesen`, `modul_schreiben`). Die Anmeldung darf dafür höchstens 15 Minuten alt sein. Der Betriebs-Admin
+   kann das immer; die Betreuung braucht bei diesem Fachmodul seine Freigabe „Lesen und entscheiden“ (Verwaltung → Betreuung).
+4. **Passwort der Datenbankrolle** `wissen_agent` (sie liest und schreibt nur `wissen.idee`, kein `DELETE`, nichts in
+   `cockpit`) auf dem Server setzen:
 
-In Coolify, auf dem Server (den Namen zeigt `docker ps`):
+   ```bash
+   docker compose exec cockpit-installer node dist/cli/index.js agent-zugang wissen
+   ```
 
-```bash
-docker exec <installer-container> node dist/cli/index.js agent-zugang wissen
-```
+   In Coolify (den Namen zeigt `docker ps`):
 
-Es erscheint einmal; jeder weitere Aufruf ersetzt es.
+   ```bash
+   docker exec <installer-container> node dist/cli/index.js agent-zugang wissen
+   ```
 
-Mit dem Cockpit spricht der Agent nur über die Agenten-API: ein Token mit `vorgang_lesen` (Erfassungen, Entscheidungen und
-erledigte Aufträge lesen) und `modul_schreiben` (Erfassungen quittieren, Ereignisse auslösen):
+   Es erscheint einmal; jeder weitere Aufruf ersetzt es.
 
-```bash
-docker compose exec cockpit node dist/cli/index.js api-token-erzeugen --name wissen-sync --scope vorgang_lesen --scope modul_schreiben
-```
+Token und Passwort legt der Einrichter in n8n ab, nie im Repo. Ob sich der Agent gemeldet hat, zeigt dieselbe Seite nach seinem
+ersten Lauf („Verbunden, zuletzt vor …“).
 
-Passwort und Token legt der Einrichter in n8n ab, nie im Repo.
+### Ticketsystem
 
-### Links zu anderen Ticketsystemen
+Die Einstellung legt fest, wohin die Links „Ticket“ führen dürfen: eine Domain oder mehrere durch Komma, ohne `https://`, Pfad
+oder `*`; Subdomains gelten mit. Ein Link auf eine andere Domain steht als Text in der Liste. Eine Änderung wirkt sofort auf die
+Seiten. Ein schon gestellter Auftrag „Ticket erzeugen“ behält die Domains, die beim Klick galten: meldet das Modul „Tickets“
+einen Link außerhalb davon, lehnt das Cockpit ihn ab, und der Auftrag bleibt auf „In Arbeit“. Stellen Sie die Domain deshalb
+ein, bevor jemand das erste Ticket erzeugt.
 
-Der Link „Ticket“ führt nur auf `atlassian.net`. Liegt Ihr Ticketsystem woanders, brauchen Sie ein eigenes Repo: dieses
-öffentlich forken, in `cockpit-modul.yaml` die `domains` (Spalte `ticket` und Auftrag) und `quelle` ändern, den Stand mit
-`v<version>` taggen und den Fork installieren. Ein Fork ist eine **fremde Quelle**: installieren darf ihn nur ein
-Betriebs-Admin, mit dem Häkchen „Ich vertraue dieser Quelle“; auf der Betreiber-Instanz auch der Betreuer. Der Installer
-ersetzt nur ein Modul mit derselben `quelle`: Ist das Modul schon von Hand eingerichtet, setzen Sie zuerst dort `quelle` auf den
-Fork (`modul-einspielen`).
+Ein eigenes Repo (Fork) braucht es dafür nicht mehr. Haben Sie für eine andere Domain früher einen installiert, übernehmen Sie
+dort den Stand 0.4.0: der Installer ersetzt nur ein Modul mit derselben `quelle`.
+
+## Von 0.3.0 auf 0.4.0
+
+Neu in 0.4.0 ist nur die Einstellung „Domain des Ticketsystems“; Ideen, Entscheidungen und Aufträge bleiben unverändert, ebenso das Passwort
+der Datenbankrolle und das bisherige Token. **Die n8n-Vorlage ist dieselbe wie in 0.3.0: Sie importieren nichts neu.** Zuerst
+muss das Cockpit auf 2.10.0 oder neuer sein.
+
+1. **Sicherung der Datenbank** anlegen
+   ([Sicherung und Wiederherstellung](https://github.com/Stefan39/cockpit/blob/main/docs/handbuch/betreuer/sicherung.md)).
+   **Sobald 0.4.0 aktiv ist, führt ein Weg zurück auf Cockpit 2.9 nur noch über diese Sicherung.**
+2. **Aktualisieren:** unter Verwaltung → Module die Version `0.4.0` installieren (wie oben unter „Installieren“). Danach unter
+   **Einrichten** die „Domain des Ticketsystems“ prüfen.
+3. Auf derselben Seite **ein neues Token erzeugen** (oben, „Einrichten im Cockpit“, Punkt 3).
+4. In n8n im Zugang `Cockpit wissen-sync` den Wert durch `Bearer <neues Token>` ersetzen und speichern.
+5. **Ein Lauf von Hand** („Execute workflow“, Auslöser „Alle 5 Minuten“). Er muss ohne Fehler durchlaufen; die Seite
+   „Einrichten“ zeigt beim Agenten danach „Verbunden“.
+6. Erst jetzt **das alte Token widerrufen.** Es ist an kein Modul gebunden und steht deshalb nicht auf der Seite, sondern nur in
+   der Liste auf dem Server: das mit Ihrem bisherigen Namen (meist `wissen-sync`) **ohne** den Zusatz „nur Modul …“.
+
+   ```bash
+   docker compose exec cockpit node dist/cli/index.js api-token-auflisten
+   docker compose exec cockpit node dist/cli/index.js api-token-widerrufen --id <Nummer>
+   ```
+
+   In Coolify:
+
+   ```bash
+   docker exec <cockpit-container> node dist/cli/index.js api-token-auflisten
+   docker exec <cockpit-container> node dist/cli/index.js api-token-widerrufen --id <Nummer>
+   ```
 
 ## Von 0.2.1 umsteigen
 
 Für eine Instanz, auf der das Modul von Hand eingerichtet wurde (auch ab 0.1.0 und 0.2.0). Die Ideen bleiben, der Agent behält
-Rolle, Passwort und Token; in n8n wird nur der Workflow getauscht. `<postgres-dienst>` steht für den Postgres-Dienst,
+Rolle, Passwort und Token (ein an das Modul gebundenes Token können Sie danach wie unter „Von 0.3.0 auf 0.4.0“, Schritte 3 bis 6,
+einsetzen); in n8n wird nur der Workflow getauscht. `<postgres-dienst>` steht für den Postgres-Dienst,
 `<datenbank>` für die Datenbank des Cockpits.
 
-1. Cockpit auf 2.8.0 oder neuer bringen und den
+1. Cockpit auf 2.10.0 oder neuer bringen und den
    [Installer einrichten](https://github.com/Stefan39/cockpit/blob/main/docs/handbuch/betreuer/ersteinrichtung.md#installer-einrichten-freiwillig).
 2. **Sicherung** anlegen, mit den Rollen
    ([Sicherung und Wiederherstellung](https://github.com/Stefan39/cockpit/blob/main/docs/handbuch/betreuer/sicherung.md)). Bis zur
@@ -156,11 +192,11 @@ Rolle, Passwort und Token; in n8n wird nur der Workflow getauscht. `<postgres-di
    docker exec <postgres-container> rm /tmp/installer.sql
    rm installer.sql
    ```
-5. Version 0.3.0 installieren wie oben unter „Installieren“. Bis zum ersten Lauf der neuen Vorlage zeigt die Liste den Stand aus
+5. Version 0.4.0 installieren wie oben unter „Installieren“. Bis zum ersten Lauf der neuen Vorlage zeigt die Liste den Stand aus
    dem Repo und keine Ticket-Links. Der Agent bekommt von der API nur die 500 jüngsten geltenden Entscheidungen und die 500
    jüngsten erledigten Aufträge: ältere Entscheidungen und Ticket-Links, die die alten Views zeigten, kommen nicht mit.
-6. In n8n `vorlagen/wissen-sync.n8n.json` neu importieren, im Knoten „Einstellungen“ die Werte des alten Workflows eintragen und
-   **an jedem Knoten den Zugang prüfen** (Tabelle unter „Einrichten in n8n“; neu ist „Rückmeldung speichern“). Ein Lauf von Hand,
+6. Unter Verwaltung → Module → Einrichten die „Domain des Ticketsystems“ prüfen und die Vorlage herunterladen. In n8n neu
+   importieren, im Knoten „Einstellungen“ die Werte des alten Workflows eintragen und **an jedem Knoten den Zugang prüfen** (Tabelle unter „Einrichten in n8n“; neu ist „Rückmeldung speichern“). Ein Lauf von Hand,
    dann aktivieren und den alten Workflow entfernen. Nie beide gleichzeitig aktiv. `agent-zugang` ist nicht nötig (es ersetzte
    das Passwort). **Die Einstellungen des Workflows gehen beim Import verloren:** den Error-Workflow (Workflow → Settings,
    siehe „Fehlgeschlagene Ausführungen melden lassen“) und, falls gesetzt, das Timeout vom alten Workflow übernehmen.
@@ -275,9 +311,9 @@ Der Agent ergänzt `tickets: [<schluessel>]` und ändert sonst nichts (auch nich
 - Wer den Schlüssel im Repo entfernt, bekommt ihn mit dem nächsten Abgleich zurück: der Auftrag steht weiter im Cockpit.
 - Die API liefert die jüngsten 500 erledigten Aufträge.
 
-**Schema ohne Fachmigration 0003** (neue Vorlage vor der Installation von 0.3.0): Der Lauf endet am Knoten „Ideen lesen“ mit
-`column "entscheidung" does not exist`, ohne etwas zu schreiben. Die alte Vorlage läuft auch gegen 0.3.0 fehlerfrei, trägt aber
-weder Entscheidungen noch Links ein.
+**Schema ohne Fachmigration 0003** (neue Vorlage vor der Installation): Der Lauf endet am Knoten „Ideen lesen“ mit
+`column "entscheidung" does not exist`, ohne etwas zu schreiben. Die Vorlage von 0.2.1 läuft auch gegen das neue Schema
+fehlerfrei, trägt aber weder Entscheidungen noch Links ein.
 
 **Aufträge nicht lesbar** (Cockpit antwortet nicht oder lehnt ab): Der übrige Abgleich läuft durch, danach endet der Lauf in
 n8n als Fehler („wissen-sync gestört: Aufträge lesen (HTTP …)“). Der nächste Lauf holt das Eintragen nach. **Datenbank beim
@@ -295,12 +331,13 @@ ein (Workflow → Settings → Error workflow), der fehlgeschlagene Ausführunge
    | Name | Typ | Inhalt |
    | --- | --- | --- |
    | `Forgejo wissen-sync` | Header Auth | Name `Authorization`, Wert `token <Forgejo-Token>`. Token nur für das Ideen-Repo, Recht „repository: read and write“ |
-   | `Cockpit wissen-sync` | Header Auth | Name `Authorization`, Wert `Bearer <cpk_…>` aus `api-token-erzeugen` (oben, Scopes `vorgang_lesen` + `modul_schreiben`) |
+   | `Cockpit wissen-sync` | Header Auth | Name `Authorization`, Wert `Bearer <cpk_…>`: das Token aus „Token erzeugen“ (oben, „Einrichten im Cockpit“) |
    | `Cockpit DB wissen-sync` | Postgres | die Rolle `wissen_agent` mit dem Passwort aus `agent-zugang` (oben), Datenbank des Cockpits |
    | `Webhook wissen-sync` | Header Auth | ein selbst gewählter Kopf, etwa Name `X-Wissen-Sync`, Wert ein langes Zufallswort; schützt „Jetzt abgleichen“ |
 
-2. **Importieren:** n8n → Workflows → Import from File → `vorlagen/wissen-sync.n8n.json`. **Danach jeden Knoten mit
-   Zugang öffnen und prüfen, dass einer ausgewählt ist.** n8n ordnet die Zugänge beim Import nicht immer über den Namen
+2. **Importieren:** n8n → Workflows → Import from File → die heruntergeladene `wissen-sync.n8n.json` (im Repo:
+   `vorlagen/wissen-sync.n8n.json`).
+   **Danach jeden Knoten mit Zugang öffnen und prüfen, dass einer ausgewählt ist.** n8n ordnet die Zugänge beim Import nicht immer über den Namen
    zu, und gerade bei den HTTP-Knoten fehlt dann oft das Warnzeichen (beobachtet: Postgres und Webhook
    zugeordnet, die sieben HTTP-Knoten leer). Ohne Zugang endet der Lauf ohne klare Meldung.
 

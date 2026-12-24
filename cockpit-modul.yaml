@@ -5,15 +5,15 @@
 # (`sql/wissen/`), die Views in `sql/views/` zeigen sie im Cockpit. Was ein Mensch erfasst oder entscheidet, steht zuerst im
 # Cockpit (`cockpit.erfassung`, `cockpit.entscheidung`, `cockpit.auftrag`); der Agent überträgt es ins Fachschema, denn die
 # Views eines installierten Moduls lesen nur dort. Felder: Modul-Manifest und Modul-Vertrag im Kern.
-# Der Installer (ab Cockpit 2.8) holt das Paket über den Tag `v<version>`.
+# Der Installer (ab Cockpit 2.10) holt das Paket über den Tag `v<version>`.
 manifest: 1
 kennung: wissen
 name: Wissen
-version: 0.3.0
+version: 0.4.0
 lizenz: Apache-2.0
 herausgeber: "Stefan Jacomeit"
 quelle: "git+https://github.com/Stefan39/cockpit-modul-wissen.git"
-kern: ">=2.8.0"
+kern: ">=2.10.0"
 art: fach
 gruppe:
   kennung: wissen
@@ -31,7 +31,9 @@ widgets:
     recht: ideen_entscheiden
     quelle:
       view: v_modul_wissen_widget_offen
-einstellungen: []
+# Wohin Ticket-Links führen dürfen, stellt jede Instanz selbst ein (Verwaltung → Module → Einrichten, `domains_aus`).
+einstellungen:
+  - { kennung: ticketsystem, label: "Domain des Ticketsystems", typ: text, pflicht: true, standard: atlassian.net }
 rechte:
   - kennung: ideen_erfassen
     name: Ideen erfassen
@@ -74,7 +76,7 @@ ansicht:
     - { name: stand, label: "Stand" }
     - { name: beschreibung, label: "Beschreibung", format: langtext, formatierung: einfach }
     - { name: verlauf, label: "Verlauf im Repo", format: langtext, formatierung: einfach }
-    - { name: ticket, label: "Ticket", format: link, domains: [atlassian.net] }
+    - { name: ticket, label: "Ticket", format: link, domains_aus: ticketsystem }
     - { name: pfad, label: "Datei im Repo" }
     - { name: erstellt_am, label: "Erstellt", format: zeitpunkt }
     - { name: aktualisiert_am, label: "Zuletzt geändert", format: zeitpunkt }
@@ -110,4 +112,4 @@ ansicht:
       wenn: { spalte: stand, werte: [Geplant] }
       titel: titel
       beschreibung: beschreibung
-      domains: [atlassian.net]
+      domains_aus: ticketsystem

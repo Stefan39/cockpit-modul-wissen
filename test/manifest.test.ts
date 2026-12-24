@@ -29,7 +29,8 @@ describe('Manifest cockpit-modul.yaml', () => {
   it('passt zur installierten Kernversion und zum Paket', () => {
     const manifest = geprueft();
     expect(satisfies(KERN_VERSION, manifest.kern)).toBe(true);
-    expect(manifest.kern).toBe('>=2.8.0');
+    expect(manifest.kern).toBe('>=2.10.0');
+    expect(manifest.version).toBe('0.4.0');
     expect(manifest.version).toBe(PAKET.version);
     expect(manifest.lizenz).toBe(PAKET.license);
   });
@@ -68,16 +69,25 @@ describe('Manifest cockpit-modul.yaml', () => {
       wenn: { spalte: 'stand', werte: ['Geplant'] },
       titel: 'titel',
       beschreibung: 'beschreibung',
-      domains: ['atlassian.net'],
+      domains_aus: 'ticketsystem',
     });
+    expect(eintrag?.domains).toBeUndefined();
     // Genau das Wort, das die View in `stand` liefert.
     expect(readFileSync(VIEW_DATEIEN[0], 'utf8')).toContain("WHEN 'geplant' THEN 'Geplant'");
   });
 
-  it('filtert nach Stand und Bereich; der Ticketlink führt nur auf atlassian.net', () => {
+  it('filtert nach Stand und Bereich; die Domain des Ticketlinks kommt aus der Einstellung', () => {
     const ansicht = geprueft().ansicht;
     expect(ansicht?.filter).toEqual(['stand', 'bereich']);
-    expect(ansicht?.spalten.find((spalte) => spalte.name === 'ticket')).toMatchObject({ format: 'link', domains: ['atlassian.net'] });
+    const spalte = ansicht?.spalten.find((eintrag) => eintrag.name === 'ticket');
+    expect(spalte).toMatchObject({ format: 'link', domains_aus: 'ticketsystem' });
+    expect(spalte?.domains).toBeUndefined();
+  });
+
+  it('fragt nur nach dem Ticketsystem: Pflicht, Text, mit atlassian.net vorbelegt', () => {
+    expect(geprueft().einstellungen).toEqual([
+      { kennung: 'ticketsystem', label: 'Domain des Ticketsystems', typ: 'text', pflicht: true, standard: 'atlassian.net' },
+    ]);
   });
 
   it('verlangt eine Begründung genau bei „nicht ausgereift“ und „verworfen“ (F3)', () => {

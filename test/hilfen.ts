@@ -65,9 +65,15 @@ export async function kontoAnlegen(pool: pg.Pool): Promise<void> {
   );
 }
 
-/** Eine Entscheidung im Cockpit, wie sie die Karte speichert. */
-export async function entscheiden(pool: pg.Pool, vorgang: string, wert: string): Promise<void> {
-  await pool.query(`INSERT INTO cockpit.entscheidung (modul_kennung, vorgang_id, wert, entschieden_von) VALUES ('wissen', $1, $2, $3)`, [vorgang, wert, KONTO]);
+/** Eine Entscheidung im Cockpit, wie sie die Karte speichert, auf Wunsch mit Begründung. */
+export async function entscheiden(pool: pg.Pool, vorgang: string, wert: string, begruendung?: string): Promise<void> {
+  const angelegt = await pool.query<{ id: string }>(
+    `INSERT INTO cockpit.entscheidung (modul_kennung, vorgang_id, wert, entschieden_von) VALUES ('wissen', $1, $2, $3) RETURNING id`,
+    [vorgang, wert, KONTO],
+  );
+  if (begruendung !== undefined) {
+    await pool.query('INSERT INTO cockpit.entscheidung_begruendung (entscheidung_id, text) VALUES ($1, $2)', [angelegt.rows[0]?.id, begruendung]);
+  }
 }
 
 /** Nimmt die geltende Entscheidung zurück, wie der Knopf im Cockpit. */

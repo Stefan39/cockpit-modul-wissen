@@ -3,7 +3,7 @@
  * keine Geheimnisse und keine echten Adressen, und die eingebetteten Code-Knoten laufen mit Testdaten so, wie n8n sie aufruft.
  */
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { base64NachText, blobSha, textNachBase64 } from '../vorlagen/abgleich.js';
 import { codeEinbetten, VORLAGE_DATEI, vorlageBauen } from '../scripts/vorlage-bauen.mjs';
 
@@ -202,6 +202,23 @@ describe('Vorlage wissen-sync', () => {
           'Entscheidungen lesen': [{ entscheidungen: [] }],
         }),
       ).toThrow(/nicht lesbar/);
+    });
+
+    it('Plan: Hinweise erscheinen in der Ausgabe, mit Pfad und Grund, ohne Inhalte', () => {
+      const protokoll = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      try {
+        ausfuehren('Plan', {
+          Einstellungen: [einstellungen],
+          'Forgejo Ordner lesen': [ordner],
+          'Datei lesen': [{ statusCode: 200, body: { type: 'file', path: 'ideen/aus-dem-repo.md', sha: 'a'.repeat(40), content: Buffer.from('geheim: Müller\n', 'latin1').toString('base64') } }],
+          'Ideen lesen': [{}],
+          'Erfassungen lesen': [{ erfassungen: [] }],
+          'Entscheidungen lesen': [{ entscheidungen: [] }],
+        });
+        expect(protokoll.mock.calls).toEqual([['wissen-sync: ideen/aus-dem-repo.md: kein gültiges UTF-8, Datei bleibt unangetastet']]);
+      } finally {
+        protokoll.mockRestore();
+      }
     });
 
     it('Ereignisse aufteilen: ein Item je Ereignis, gepaart mit seinem Schritt', () => {

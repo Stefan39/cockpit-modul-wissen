@@ -814,6 +814,53 @@ describe('Ticketschlüssel erledigter Aufträge', () => {
     expect(ticketsEintragen('---\r\ntitle: A\r\n---\r\nText\r\n', ['ABC-7'])?.inhalt).toBe('---\r\ntitle: A\r\ntickets: [ABC-7]\r\n---\r\nText\r\n');
   });
 
+  it('gemischte Zeilenenden bleiben je Zeile stehen; neue Zeilen nehmen den Umbruch der Nachbarzeile', () => {
+    expect(ticketsEintragen('---\ntitle: A\n---\nA\nB\r\nC\n', ['ABC-7'])?.inhalt).toBe('---\ntitle: A\ntickets: [ABC-7]\n---\nA\nB\r\nC\n');
+    expect(ticketsEintragen('---\ntitle: A\r\n---\nB\rC', ['ABC-7'])?.inhalt).toBe('---\ntitle: A\r\ntickets: [ABC-7]\r\n---\nB\rC');
+    expect(ticketsEintragen('---\ntickets:\r\n  - A-1\r\n  - B-2\n---\n', ['ABC-7'])?.inhalt).toBe('---\ntickets:\r\n  - A-1\r\n  - B-2\n  - ABC-7\n---\n');
+    expect(ticketsEintragen('\uFEFFA\r\nB\n', ['ABC-7'])?.inhalt).toBe('\uFEFF---\r\ntickets: [ABC-7]\r\n---\r\nA\r\nB\n');
+  });
+
+  it.each([
+    ['doppelt, mit Kommentar', 'tickets: "JAC-1" # alt', 'tickets: [JAC-1, ABC-7] # alt'],
+    ['einfach, mit Kommentar', "tickets: 'JAC-1' # alt", 'tickets: [JAC-1, ABC-7] # alt'],
+    ['Kommentar mit Apostroph', "tickets: JAC-1 # it's", "tickets: [JAC-1, ABC-7] # it's"],
+    ['Kommentar mit Anführungszeichen', 'tickets: JAC-1 # "alt" \'x\'', 'tickets: [JAC-1, ABC-7] # "alt" \'x\''],
+  ])('Wert und Kommentar: %s', (_, vorher, nachher) => {
+    expect(ticketsEintragen(`---\n${vorher}\n---\n`, ['ABC-7'])?.inhalt).toBe(`---\n${nachher}\n---\n`);
+  });
+
+  it.each([['- "ABC-7" # alt'], ["- 'ABC-7' # alt"], ['- ABC-7 # it\'s'], ['- "abc-7"']])('Blockliste: %s gilt als vorhanden', (eintrag) => {
+    const text = `---\ntickets:\n  - JAC-1\n  ${eintrag}\n---\n`;
+    expect(ticketsEintragen(text, ['ABC-7'])).toEqual({ inhalt: text, neu: [] });
+  });
+
+  it.each([
+    ['tickets: "JAC-1" alt'],
+    ["tickets: 'JAC-1'# alt"],
+    ['tickets: "JAC-1'],
+    ['tickets:\n  - "ABC-7" alt'],
+    ["tickets:\n  - 'ABC-7"],
+    ['tickets: ["A-1" x]'],
+    ['tickets : [JAC-1]'],
+    ['"tickets": [JAC-1]'],
+    ["'tickets': JAC-1"],
+    ['tickets:[JAC-1]'],
+  ])('nicht eindeutig %j → null', (feld) => {
+    expect(ticketsEintragen(`---\ntitle: A\n${feld}\n---\n`, ['ABC-7'])).toBeNull();
+  });
+
+  it.each([
+    ['--- \ntitle: A\n---\n'],
+    ['---\t\ntitle: A\n---\n'],
+    ['---\ntitle: A\n--- \nText\n'],
+    ['---\ntitle: A\n--- \nText\n---\n'],
+    ['---\ntitle: A\n... \n'],
+    ['---\ntitle: A\n'],
+  ])('unsauberer Zaun %j → null', (text) => {
+    expect(ticketsEintragen(text, ['ABC-7'])).toBeNull();
+  });
+
   it.each([['tickets: {a: 1}'], ['tickets: |\n  JAC-1'], ['tickets: [JAC-1,\n  JAC-2]'], ['tickets:\n  offen: JAC-1'], ['tickets:\n  - a:\n      - b'], ['tickets: *anker']])(
     'unlesbare Form %j bleibt unangetastet',
     (feld) => {
@@ -883,6 +930,54 @@ describe('Ticketschlüssel erledigter Aufträge', () => {
     const d = datei('ideen/suche.md', inhalt.replace('status: planned', 'status: done'));
     const plan = planen(start({ repoDateien: [d], ideen: [{ ...synchron, status: 'erledigt', blob_sha: d.sha }] }));
     expect(frontmatterLesen(plan.commits[0]?.inhalt ?? '').daten).toMatchObject({ status: 'done', tickets: ['ABC-7'] });
+  });
+});
+
+describe('Dateien, die kein gültiges UTF-8 sind', () => {
+  const gueltig = '---\ntitle: Gut\nstatus: open\ncockpit_id: gut\n---\n\nText.\n';
+  const latin1 = Buffer.from('---\ntitle: Müller\nstatus: open\ncockpit_id: suche\n---\n\nÄrger.\n', 'latin1');
+  const wirft = Buffer.concat([Buffer.from('---\ntitle: A\n---\n'), Buffer.from([0xf7, 0xbf, 0xbf, 0xbf])]);
+  const surrogat = Buffer.concat([Buffer.from('---\ntitle: A\n---\n'), Buffer.from([0xed, 0xa0, 0x80])]);
+  const lesen = (bytes: Buffer, sha: string): RepoDatei[] =>
+    repoDateienAus({ statusCode: 200, body: [{ type: 'file', path: 'ideen/suche.md' }, { type: 'file', path: 'ideen/gut.md' }] }, [
+      { statusCode: 200, body: { type: 'file', path: 'ideen/suche.md', sha, content: bytes.toString('base64') } },
+      { statusCode: 200, body: { type: 'file', path: 'ideen/gut.md', sha: blobSha(gueltig), content: textNachBase64(gueltig) } },
+    ]);
+
+  it.each([
+    ['Latin-1', latin1, 'a'.repeat(40)],
+    ['Latin-1 im SHA-256-Repo', latin1, 'a'.repeat(64)],
+    ['ungültiger Codepunkt', wirft, 'b'.repeat(40)],
+    ['Surrogat', surrogat, 'c'.repeat(40)],
+  ])('%s: nur diese Datei bleibt unangetastet, nichts wird geschrieben oder als übernommen gebucht', (_, bytes, sha) => {
+    const alt = zeile('suche', 'ideen/suche.md', { blob_sha: sha });
+    const plan = planen(
+      eingabe({
+        repoDateien: lesen(bytes, sha),
+        ideen: [alt],
+        entscheidungen: [entscheidung('suche', 'verworfen', 'x')],
+        auftraege: [{ id: '1', vorgang_id: 'suche', faehigkeit: 'ticket', schluessel: 'ABC-7', url: '', erledigt_am: '' }],
+      }),
+    );
+    expect(plan.commits).toEqual([]);
+    expect(plan.konflikte).toEqual([]);
+    expect(plan.upserts.map((u) => u.id)).toEqual(['gut']);
+    expect(plan.ereignisse.map((e) => e.idee)).toEqual(['gut']);
+    expect(plan.hinweise).toEqual(['ideen/suche.md: kein gültiges UTF-8, Datei bleibt unangetastet']);
+  });
+
+  it('gültiges UTF-8 mit Zeilenumbrüchen im Base64 ist lesbar', () => {
+    const text = 'Grün 😀\n'.repeat(20);
+    const content = textNachBase64(text).replace(/(.{60})/g, '$1\n');
+    const [d] = repoDateienAus({ statusCode: 200, body: [{ type: 'file', path: 'ideen/a.md' }] }, [{ statusCode: 200, body: { type: 'file', path: 'ideen/a.md', sha: blobSha(text), content } }]);
+    expect(d).toEqual({ pfad: 'ideen/a.md', sha: blobSha(text), inhalt: text });
+  });
+
+  it('eine Erfassung in einer unlesbar gewordenen Datei wird weder quittiert noch doppelt angelegt', () => {
+    const bytes = Buffer.from('---\ntitle: Müller\ncockpit_erfassung: 12\n---\n', 'latin1');
+    const plan = planen(eingabe({ repoDateien: lesen(bytes, 'a'.repeat(40)), erfassungen: [erfassung('12', { titel: 'Neu' })] }));
+    expect(plan.quittungen).toEqual([]);
+    expect(plan.commits).toEqual([]);
   });
 });
 

@@ -26,11 +26,13 @@
  * - **Ticketschlüssel** erledigter Aufträge (`?von=wissen`) → Frontmatter `tickets` der Datei, rein ergänzend: kein anderes
  *   Feld, kein `updated`, kein Verlaufseintrag. Geschrieben wird nur in eine seit dem letzten Abgleich unveränderte Datei
  *   (sonst erst übernehmen, im nächsten Lauf eintragen) und nie neben einem Konflikt (E9).
+ * - **Kein gültiges UTF-8** (`unlesbar`): die Datei ließe sich nicht verlustfrei zurückschreiben. Nichts wird geschrieben,
+ *   weder Repo noch Zeile, keine Quittung, kein Ereignis; Hinweis. Die Zeile gilt nicht als verschwunden.
  * - **Datei verschwunden** → Zeile markiert (`geloescht_am`, `geloescht_von`), nie gelöscht.
  */
 
 /**
- * @typedef {{ pfad: string, sha: string, inhalt: string }} RepoDatei
+ * @typedef {{ pfad: string, sha: string, inhalt: string, unlesbar?: boolean }} RepoDatei
  * @typedef {{
  *   id: string, pfad: string, titel: string, beschreibung: string | null, bereich: string | null, status: string,
  *   verlauf: string | null, erstellt_von_konto: string | null, blob_sha: string | null, konflikt: string | null,
@@ -307,6 +309,11 @@ export function textNachBase64(text) {
 
 /** @param {string} base64 */
 export function base64NachText(base64) {
+  return utf8Lesen(base64NachBytes(base64));
+}
+
+/** @param {string} base64 */
+function base64NachBytes(base64) {
   const rein = base64.replace(/[^A-Za-z0-9+/]/g, '');
   /** @type {number[]} */
   const bytes = [];
@@ -317,7 +324,7 @@ export function base64NachText(base64) {
     if (i + 2 < rein.length) bytes.push((n >> 8) & 0xff);
     if (i + 3 < rein.length) bytes.push(n & 0xff);
   }
-  return utf8Lesen(bytes);
+  return bytes;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -495,6 +502,33 @@ function flussEnde(text) {
 }
 
 /**
+ * Zerlegt einen Wert hinter `schlüssel:` oder `- ` in den Wert (mit seinen Anführungszeichen) und den Kommentar samt
+ * Leerraum davor.
+ * @param {string} text ohne Leerraum am Anfang
+ * @returns {{ wert: string, kommentar: string } | null} `null` = zerfällt nicht eindeutig
+ */
+function wertUndKommentar(text) {
+  if (text.startsWith('#')) return { wert: '', kommentar: text };
+  if (text.startsWith('"') || text.startsWith("'")) {
+    const wert = (text.startsWith('"') ? /^"(?:\\.|[^"\\])*"/ : /^'(?:''|[^'])*'/).exec(text)?.[0];
+    if (wert === undefined) return null;
+    const kommentar = text.slice(wert.length);
+    return /^([ \t]+#.*|[ \t]*)$/.test(kommentar) ? { wert, kommentar: kommentar.trimEnd() } : null;
+  }
+  const ab = /[ \t]+#/.exec(text)?.index ?? text.length;
+  return { wert: text.slice(0, ab).trimEnd(), kommentar: text.slice(ab).trimEnd() };
+}
+
+/**
+ * Ob jeder Eintrag einer Liste in eckigen Klammern für sich ein eindeutiger Wert ohne Kommentar ist.
+ * @param {string} innen
+ */
+function flussEindeutig(innen) {
+  const teile = innen.match(/(?:"(?:\\.|[^"\\])*"|'(?:''|[^'])*'|[^,"'])+/g) ?? [];
+  return teile.every((teil) => wertUndKommentar(teil.trim())?.kommentar === '');
+}
+
+/**
  * @param {string[]} bestand
  * @param {string[]} schluessel
  */
@@ -516,12 +550,12 @@ function ticketsErgaenzen(kopf, folge, schluessel) {
   if (text.startsWith('[')) {
     const ende = flussEnde(text);
     const rest = text.slice(ende + 1);
-    if (ende < 0 || folge.length > 0 || !/^([ \t]+#.*)?$/.test(rest)) return null;
+    if (ende < 0 || folge.length > 0 || !/^([ \t]+#.*)?$/.test(rest) || !flussEindeutig(text.slice(1, ende))) return null;
     const innen = text.slice(1, ende).replace(/[ \t]*,?[ \t]*$/, '');
     const neu = fehlende(flussListeLesen(innen), schluessel);
     return { kopf: `tickets: [${[...(innen.trim() === '' ? [] : [innen]), ...neu].join(', ')}]${rest}`, anhang: [], neu };
   }
-  const ohneWert = /^(null|~)?[ \t]*(#.*)?$/i.exec(text);
+  const ohneWert = /^(?:(null|~)(?=[ \t]|$))?[ \t]*(#.*)?$/i.exec(text);
   if (ohneWert !== null) {
     if (folge.length === 0) {
       const kommentar = ohneWert[2] === undefined ? '' : ` ${ohneWert[2]}`;
@@ -534,45 +568,66 @@ function ticketsErgaenzen(kopf, folge, schluessel) {
     const bestand = [];
     for (const zeile of folge) {
       const eintrag = /^([ \t]*)-[ \t]+(.*)$/.exec(zeile);
-      if (eintrag === null || eintrag[1] !== einzug) return null;
-      bestand.push(skalarLesen(eintrag[2] ?? ''));
+      const teile = eintrag === null || eintrag[1] !== einzug ? null : wertUndKommentar(eintrag[2] ?? '');
+      if (teile === null) return null;
+      bestand.push(skalarLesen(teile.wert));
     }
     const neu = fehlende(bestand, schluessel);
     return { kopf: null, anhang: neu.map((s) => `${einzug}- ${s}`), neu };
   }
   if (folge.length > 0 || /^[{|>&*!]/.test(text)) return null;
-  const bestand = skalarLesen(text)
+  const teile = wertUndKommentar(text);
+  if (teile === null) return null;
+  const bestand = skalarLesen(teile.wert)
     .split(',')
     .map((w) => w.trim())
     .filter((w) => w !== '');
   const neu = fehlende(bestand, schluessel);
-  const kommentar = /[ \t]+#[^"']*$/.exec(text)?.[0] ?? '';
-  return { kopf: `tickets: ${wertSchreiben([...bestand, ...neu])}${kommentar}`, anhang: [], neu };
+  return { kopf: `tickets: ${wertSchreiben([...bestand, ...neu])}${teile.kommentar}`, anhang: [], neu };
 }
 
+/** `tickets` in einer Schreibweise, die `SCHLUESSEL_ZEILE` nicht als dieses Feld liest: ein zweites Feld entstünde. */
+const TICKETS_ANDERS = /^(?:tickets[ \t]+:|"tickets"[ \t]*:|'tickets'[ \t]*:|tickets:(?![ \t]|$))/;
+
 /**
- * Ergänzt fehlende Schlüssel im Frontmatter-Feld `tickets` und lässt alles andere stehen (auch BOM und Zeilenenden).
+ * Ergänzt fehlende Schlüssel im Frontmatter-Feld `tickets`. Jede andere Zeile bleibt Byte für Byte stehen, auch BOM und der
+ * Zeilenumbruch je Zeile; eine neue Zeile bekommt den Umbruch ihrer Nachbarzeile.
  * @param {string} inhalt
  * @param {string[]} schluessel geprüfte Ticketschlüssel
- * @returns {{ inhalt: string, neu: string[] } | null} `neu: []` = alle stehen schon dort; `null` = Schreibweise des Felds,
- *   die sich nicht sicher ergänzen lässt
+ * @returns {{ inhalt: string, neu: string[] } | null} `neu: []` = alle stehen schon dort; `null` = Frontmatter oder Feld in
+ *   einer Schreibweise, die sich nicht sicher ergänzen lässt
  */
 export function ticketsEintragen(inhalt, schluessel) {
   const bom = inhalt.startsWith('\ufeff') ? '\ufeff' : '';
-  const umbruch = inhalt.includes('\r\n') ? '\r\n' : '\n';
-  const zeilen = inhalt.slice(bom.length).split(/\r\n?|\n/);
-  const fertig = () => bom + zeilen.join(umbruch);
-  const ende = zeilen[0] === '---' ? zeilen.findIndex((z, i) => i > 0 && (z === '---' || z === '...')) : -1;
-  if (ende < 0) {
-    zeilen.unshift('---', `tickets: [${schluessel.join(', ')}]`, '---');
+  // Abwechselnd Zeile und Umbruch.
+  const teile = inhalt.slice(bom.length).split(/(\r\n|\r|\n)/);
+  const zeilen = teile.filter((_, i) => i % 2 === 0);
+  const umbrueche = teile.filter((_, i) => i % 2 === 1);
+  const fertig = () => bom + zeilen.map((z, i) => z + (umbrueche[i] ?? '')).join('');
+  /** @param {number} stelle @param {string[]} neue @param {number} nachbar Zeile, deren Umbruch die neuen bekommen */
+  const einfuegen = (stelle, neue, nachbar) => {
+    const umbruch = umbrueche[nachbar] ?? '\n';
+    zeilen.splice(stelle, 0, ...neue);
+    umbrueche.splice(stelle, 0, ...neue.map(() => umbruch));
+  };
+  const feld = `tickets: [${schluessel.join(', ')}]`;
+
+  const erste = zeilen[0] ?? '';
+  if (erste !== '---') {
+    // Ein Zaun mit Zusatz: ein eigenes Frontmatter davor wäre das zweite.
+    if (/^---(\s|$)/.test(erste)) return null;
+    einfuegen(0, ['---', feld, '---'], 0);
     return { inhalt: fertig(), neu: schluessel };
   }
+  const ende = zeilen.findIndex((z, i) => i > 0 && /^(---|\.\.\.)\s*$/.test(z));
+  if (ende < 0 || !/^(---|\.\.\.)$/.test(zeilen[ende] ?? '')) return null;
   let start = -1;
   for (let i = 1; i < ende; i += 1) {
+    if (TICKETS_ANDERS.test(zeilen[i] ?? '')) return null;
     if (SCHLUESSEL_ZEILE.exec(zeilen[i] ?? '')?.[1] === 'tickets') start = i;
   }
   if (start < 0) {
-    zeilen.splice(ende, 0, `tickets: [${schluessel.join(', ')}]`);
+    einfuegen(ende, [feld], ende - 1);
     return { inhalt: fertig(), neu: schluessel };
   }
   /** @type {string[]} */
@@ -587,7 +642,7 @@ export function ticketsEintragen(inhalt, schluessel) {
   const aenderung = ticketsErgaenzen(SCHLUESSEL_ZEILE.exec(zeilen[start] ?? '')?.[2] ?? '', folge, schluessel);
   if (aenderung === null) return null;
   if (aenderung.neu.length === 0) return { inhalt, neu: [] };
-  zeilen.splice(letzte + 1, 0, ...aenderung.anhang);
+  einfuegen(letzte + 1, aenderung.anhang, letzte);
   if (aenderung.kopf !== null) zeilen[start] = aenderung.kopf;
   return { inhalt: fertig(), neu: aenderung.neu };
 }
@@ -833,6 +888,10 @@ export function planen(eingabe) {
     vergeben.add(id);
   }
 
+  // Kein gültiges UTF-8: Kennung bleibt vergeben (die Zeile gilt nicht als verschwunden), sonst passiert nichts.
+  const unlesbar = new Set(dateien.filter((d) => d.unlesbar === true).map((d) => d.pfad));
+  for (const pfad of unlesbar) hinweise.push(`${pfad}: kein gültiges UTF-8, Datei bleibt unangetastet`);
+
   // 2. Erfassungen: schon im Repo (cockpit_erfassung) → nur quittieren; sonst neue Datei.
   const erfassungImRepo = new Map();
   for (const d of dateien) {
@@ -845,6 +904,7 @@ export function planen(eingabe) {
   for (const e of erfassungen) {
     const imRepo = erfassungImRepo.get(e.id);
     if (imRepo !== undefined) {
+      if (unlesbar.has(imRepo)) continue;
       const id = idNachPfad.get(imRepo) ?? '';
       kontoNachPfad.set(imRepo, e.von.id);
       plan.quittungen.push({ idee: id, erfassung: e.id, vorgang_id: id });
@@ -889,6 +949,7 @@ export function planen(eingabe) {
   const listeVollstaendig = (eingabe.entscheidungen ?? []).length < MAX_ENTSCHEIDUNGEN;
   const tickets = ticketsJeIdee(eingabe.auftraege ?? []);
   for (const d of dateien) {
+    if (unlesbar.has(d.pfad)) continue;
     const id = idNachPfad.get(d.pfad) ?? '';
     const alt = zeileNachId.get(id);
     const ausRepo = zeileAusDatei(d, id, alt, kontoNachPfad.get(d.pfad) ?? null);
@@ -915,7 +976,7 @@ export function planen(eingabe) {
     const mitTickets = (inhalt) => {
       if (schluessel === undefined) return null;
       const ergebnis = ticketsEintragen(inhalt, schluessel);
-      if (ergebnis === null) plan.hinweise.push(`${d.pfad}: Feld „tickets“ nicht ergänzt (${schluessel.join(', ')}), Schreibweise unbekannt`);
+      if (ergebnis === null) plan.hinweise.push(`${d.pfad}: Feld „tickets“ nicht ergänzt, Schreibweise von Frontmatter oder Feld nicht eindeutig`);
       return ergebnis;
     };
 
@@ -1023,6 +1084,26 @@ export function forgejoAnfrage(commit, einstellungen) {
 }
 
 /**
+ * Dekodiert den Inhalt einer Datei und prüft, dass er sich unverändert zurückschreiben lässt: dieselben Bytes nach dem
+ * Kodieren und keine Surrogate. Unabhängig vom Hash-Verfahren des Repos.
+ * @param {string} pfad
+ * @param {string} sha
+ * @param {string} base64
+ * @returns {RepoDatei}
+ */
+function repoDatei(pfad, sha, base64) {
+  try {
+    const inhalt = base64NachText(base64);
+    if (textNachBase64(inhalt) === base64.replace(/\s/g, '') && !/\p{Surrogate}/u.test(inhalt)) return { pfad, sha, inhalt };
+  } catch (fehler) {
+    // `String.fromCodePoint` außerhalb von Unicode: nur diese Datei fällt aus.
+    if (!(fehler instanceof RangeError)) throw fehler;
+  }
+  // Ein Zeichen je Byte, nur um `cockpit_id` und `cockpit_erfassung` (ASCII) zu erkennen; geschrieben wird daraus nie.
+  return { pfad, sha, inhalt: base64NachBytes(base64).map((b) => String.fromCharCode(b)).join(''), unlesbar: true };
+}
+
+/**
  * Die Ideen-Dateien, die der Ordner `ideen/` listet (Antwort von `GET …/contents/ideen`, voll mit `statusCode`).
  * @param {unknown} ordner
  * @returns {string[]}
@@ -1066,7 +1147,7 @@ export function repoDateienAus(ordner, antworten, lebende = 0) {
   return gelistet.map((pfad) => {
     const g = gelesen.get(pfad);
     if (g === undefined) throw new Error(`Datei ${pfad} nicht lesbar`);
-    return { pfad, sha: g.sha, inhalt: base64NachText(g.content) };
+    return repoDatei(pfad, g.sha, g.content);
   });
 }
 

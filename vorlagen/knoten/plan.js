@@ -26,6 +26,8 @@ export function knoten() {
   const body = /** @type {{ auftraege?: Auftrag[] }} */ (antwort.body ?? {});
   const auftraege = antwort.statusCode === 200 && Array.isArray(body.auftraege) ? body.auftraege : [];
   const plan = planen({ repoDateien, ideen, erfassungen, entscheidungen, auftraege, jetzt: new Date().toISOString() });
+  // Sichtbar in der Ausführung bzw. im Log von n8n: nur Pfad und Grund, keine Inhalte.
+  for (const hinweis of plan.hinweise) console.log(`wissen-sync: ${hinweis}`); // eslint-disable-line no-console
   const ziel = { zweig: String(einstellungen.zweig), autorEmail: String(einstellungen.autorEmail) };
   return schritte(plan).map((s) => ({
     json: { ...s, forgejo: s.commit === null ? null : forgejoAnfrage(s.commit, ziel), upsert_base64: upsertParameter(s.upsert) },

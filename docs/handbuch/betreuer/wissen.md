@@ -158,9 +158,13 @@ Der Agent ergänzt `tickets: [<schluessel>]` und ändert sonst nichts (auch nich
 
 - Vorhandene Einträge bleiben. Eine Liste in eckigen Klammern und eine Blockliste werden verlängert; ein einzelner Wert oder
   eine Aufzählung mit Kommas wird zur Liste. Steht der Schlüssel schon dort, passiert nichts.
-- Andere Schreibweisen (etwa eine Liste in eckigen Klammern über mehrere Zeilen oder verschachtelte Einträge) fasst er nicht
-  an und meldet das nicht; der Schlüssel fehlt dann im Repo, bis jemand das Feld vereinfacht. Der Link im Cockpit ist davon
-  unberührt.
+- Jede andere Zeile der Datei bleibt Byte für Byte stehen, auch die Zeilenenden.
+- Das Eintragen setzt „Zuletzt geändert“ der Idee im Cockpit neu. Erledigte (und verworfene) Ideen bleiben dadurch länger
+  in der Liste: die 90 Tage beginnen von vorn.
+- Im Zweifel schreibt er nichts: etwa bei einer Liste in eckigen Klammern über mehrere Zeilen, verschachtelten Einträgen,
+  `tickets :` oder `"tickets":`, Leerzeichen hinter einer `---`-Zeile oder einem Frontmatter ohne schließende Zeile. Der
+  Schlüssel fehlt dann im Repo, bis jemand die Datei vereinfacht; der Link im Cockpit ist davon unberührt. „Plan“ gibt je
+  Lauf einen Hinweis mit Pfad und Grund aus (`console.log`, sichtbar bei manueller Ausführung bzw. im Log von n8n).
 - Geschrieben wird nur, was wie ein Jira-Schlüssel aussieht (`ABC-123`).
 - Geschrieben wird nur in eine Datei, die seit dem letzten Abgleich unverändert ist. Wurde sie geändert, übernimmt ein Lauf
   die Änderung und der nächste trägt ein. Bei einem Konflikt (E9, unten) wird nichts geschrieben, auch kein Schlüssel.
@@ -169,7 +173,11 @@ Der Agent ergänzt `tickets: [<schluessel>]` und ändert sonst nichts (auch nich
 
 **Aufträge nicht lesbar** (Cockpit antwortet nicht oder lehnt ab): Der übrige Abgleich läuft durch, danach endet der Lauf in
 n8n als Fehler („wissen-sync gestört: Aufträge lesen (HTTP …)“). Der nächste Lauf holt das Eintragen nach. **Datenbank beim
-Speichern weg:** Der Lauf endet als Fehler, ohne zu quittieren oder zu melden.
+Speichern weg:** Der Lauf endet als Fehler, ohne zu quittieren oder zu melden. War die Datei da schon ins Repo geschrieben,
+entfällt die Meldung „Neue Idee“ bzw. „Idee zur Überarbeitung zurück“; die Daten bleiben heil, der nächste Lauf zieht sie nach.
+
+**Fehlgeschlagene Ausführungen melden lassen:** Die Störungen oben stehen nur in n8n. Richten Sie dort einen Error-Workflow
+ein (Workflow → Settings → Error workflow), der fehlgeschlagene Ausführungen meldet.
 
 ### Einrichten in n8n
 
@@ -235,6 +243,8 @@ Forgejo ihn wegen des SHA ab — auch dann wird nichts überschrieben.
 
 ### Grenzen
 
+- **Dateien müssen gültiges UTF-8 sein.** Andere (etwa Latin-1) rührt der Agent nicht an: nichts wird ins Repo oder nach
+  `wissen.idee` geschrieben, eine Entscheidung dazu bleibt unübernommen, „Plan“ gibt einen Hinweis aus. Als UTF-8 speichern.
 - Antwortet Forgejo auf den Ordner `ideen/` mit 404 (fehlt, aber auch bei falschem Repo, Zweig oder fehlendem Zugriff),
   gilt das Repo nur als leer, wenn `wissen.idee` keine lebenden Ideen hat; sonst bricht der Lauf ohne Schreiben ab (Fehler
   in der n8n-Ausführung: Einstellungen und Forgejo-Zugang prüfen).

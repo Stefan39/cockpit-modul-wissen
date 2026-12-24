@@ -11,7 +11,7 @@ export default tseslint.config(
   {
     // n8n-Code-Knoten: `$` und `$input` stellt n8n bereit (Typen in vorlagen/knoten/n8n.d.ts).
     files: ['vorlagen/knoten/*.js'],
-    languageOptions: { globals: { $: 'readonly', $input: 'readonly' } },
+    languageOptions: { globals: { $: 'readonly', $input: 'readonly', console: 'readonly' } },
   },
   {
     languageOptions: {

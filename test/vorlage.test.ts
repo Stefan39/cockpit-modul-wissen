@@ -3,7 +3,7 @@
  * keine Geheimnisse und keine echten Adressen, und die eingebetteten Code-Knoten laufen mit Testdaten so, wie n8n sie aufruft.
  */
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { base64NachText, blobSha, textNachBase64 } from '../vorlagen/abgleich.js';
 import { codeEinbetten, VORLAGE_DATEI, vorlageBauen } from '../scripts/vorlage-bauen.mjs';
 
@@ -96,7 +96,7 @@ describe('Vorlage wissen-sync', () => {
     for (const name of ['Forgejo Ordner lesen', 'Datei lesen', 'Forgejo schreiben']) {
       expect(knoten(name).credentials).toEqual({ httpHeaderAuth: { name: 'Forgejo wissen-sync' } });
     }
-    for (const name of ['Erfassungen lesen', 'Entscheidungen lesen', 'Quittieren', 'Ereignis senden']) {
+    for (const name of ['Erfassungen lesen', 'Entscheidungen lesen', 'Aufträge lesen', 'Quittieren', 'Ereignis senden']) {
       expect(knoten(name).credentials).toEqual({ httpHeaderAuth: { name: 'Cockpit wissen-sync' } });
     }
   });
@@ -124,7 +124,7 @@ describe('Vorlage wissen-sync', () => {
     // Base64 statt JSON: n8n zerlegt den Parameter nicht an Kommas.
     expect((knoten('Idee speichern').parameters.options as Record<string, unknown>).queryReplacement).toBe("={{ $('Plan').item.json.upsert_base64 }}");
     expect(knoten('Idee speichern').parameters.query).toContain("convert_from(decode($1, 'base64'), 'UTF8')::jsonb");
-    for (const name of ['Erfassungen lesen', 'Entscheidungen lesen']) {
+    for (const name of ['Erfassungen lesen', 'Entscheidungen lesen', 'Aufträge lesen']) {
       expect(knoten(name).executeOnce).toBe(true);
     }
   });
@@ -202,6 +202,23 @@ describe('Vorlage wissen-sync', () => {
           'Entscheidungen lesen': [{ entscheidungen: [] }],
         }),
       ).toThrow(/nicht lesbar/);
+    });
+
+    it('Plan: Hinweise erscheinen in der Ausgabe, mit Pfad und Grund, ohne Inhalte', () => {
+      const protokoll = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      try {
+        ausfuehren('Plan', {
+          Einstellungen: [einstellungen],
+          'Forgejo Ordner lesen': [ordner],
+          'Datei lesen': [{ statusCode: 200, body: { type: 'file', path: 'ideen/aus-dem-repo.md', sha: 'a'.repeat(40), content: Buffer.from('geheim: Müller\n', 'latin1').toString('base64') } }],
+          'Ideen lesen': [{}],
+          'Erfassungen lesen': [{ erfassungen: [] }],
+          'Entscheidungen lesen': [{ entscheidungen: [] }],
+        });
+        expect(protokoll.mock.calls).toEqual([['wissen-sync: ideen/aus-dem-repo.md: kein gültiges UTF-8, Datei bleibt unangetastet']]);
+      } finally {
+        protokoll.mockRestore();
+      }
     });
 
     it('Ereignisse aufteilen: ein Item je Ereignis, gepaart mit seinem Schritt', () => {

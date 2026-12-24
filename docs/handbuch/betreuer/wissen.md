@@ -1,6 +1,9 @@
 # Modul „Wissen“ einrichten (Betreuer)
 
-Voraussetzung: Cockpit **2.1.0** oder neuer (`kern: ">=2.1.0"` im Manifest). Das Cockpit spielt weder Fachmigrationen noch
+Voraussetzung: Cockpit **2.6.0** oder neuer (`kern: ">=2.6.0"` im Manifest); für „Ticket erzeugen“ zusätzlich das Modul
+„Tickets“ (`cockpit-modul-tickets`, Fähigkeit `ticket`). Wer von 0.1.0 kommt, liest zuerst „Umstieg von 0.1.0“.
+
+Das Cockpit spielt weder Fachmigrationen noch
 Views ein und schreibt nie in `wissen.*`: das tut der Einrichter, die Daten schreibt der Agent.
 
 ## Aufbau
@@ -8,14 +11,15 @@ Views ein und schreibt nie in `wissen.*`: das tut der Einrichter, die Daten schr
 | Teil | Datei | Wer schreibt |
 | --- | --- | --- |
 | Fachschema `wissen` (Tabelle `idee`, Buchführung `_migration`) | `sql/wissen/0001_idee.sql`, `0002_abgleich.sql` | der Agent `wissen-sync` |
-| Modul-View | `sql/cockpit/v_modul_wissen_idee.sql` | niemand (liest `wissen.idee` und `cockpit.entscheidung`) |
+| Modul-View | `sql/cockpit/v_modul_wissen_idee.sql` | niemand (liest `wissen.idee`, `cockpit.entscheidung` und `cockpit.auftrag`) |
 | Widget-View | `sql/cockpit/v_modul_wissen_widget_offen.sql` | niemand |
 | Manifest | `cockpit-modul.yaml` | – |
 | n8n-Vorlage | `vorlagen/wissen-sync.n8n.json` (erzeugt aus `vorlagen/abgleich.js`, `vorlagen/knoten/`, `vorlagen/sql/`) | – |
 | Demo-Daten | `demo/ideen.sql` | nur für eine Demo-Instanz |
 
 Was ein Mensch tut, bleibt im Cockpit: Erfassungen in `cockpit.erfassung`, Entscheidungen samt Begründung in
-`cockpit.entscheidung` und `cockpit.entscheidung_begruendung`. Der Agent holt beides über die Agenten-API ab.
+`cockpit.entscheidung` und `cockpit.entscheidung_begruendung`, Aufträge „Ticket erzeugen“ in `cockpit.auftrag`. Der Agent holt
+alles über die Agenten-API ab.
 
 ## Welcher Stand gilt
 
@@ -68,7 +72,7 @@ GRANT SELECT ON wissen._migration TO wissen_agent;
 ```
 
 Der Agent markiert verschwundene Dateien (`geloescht_am`, `geloescht_von`), statt zu löschen. Mit dem Cockpit spricht er nur
-über die Agenten-API: ein Token mit `vorgang_lesen` (Erfassungen und Entscheidungen lesen) und `modul_schreiben` (Erfassungen
+über die Agenten-API: ein Token mit `vorgang_lesen` (Erfassungen, Entscheidungen und erledigte Aufträge lesen) und `modul_schreiben` (Erfassungen
 quittieren, Ereignisse auslösen):
 
 ```bash
@@ -101,13 +105,25 @@ steht im Log.
 
 Danach: Rechte an Mitarbeiter vergeben (Handbuch Admin), auf der Betreiber-Instanz die Betreuer-Freigabe setzen.
 
+## Umstieg von 0.1.0
+
+Keine neue Fachmigration, keine neuen Rechte für `wissen_agent`, derselbe Token. In dieser Reihenfolge:
+
+1. Cockpit auf 2.6.0 oder neuer bringen.
+2. Die Modul-View neu einspielen (Schritt 3 oben) und das Manifest 0.2.0 einspielen (Schritt 4).
+3. In n8n den alten Workflow deaktivieren, `vorlagen/wissen-sync.n8n.json` neu importieren und im Knoten „Einstellungen“ die
+   eigenen Werte eintragen. **Danach an jedem Knoten den Zugang prüfen** (Tabelle unter „Einrichten in n8n“); neu ist
+   „Aufträge lesen“. Ein Lauf von Hand, dann aktivieren und den alten Workflow entfernen. Nie beide gleichzeitig aktiv.
+4. Mitarbeitern bei Bedarf das Recht `wissen.ticket_erzeugen` geben (Handbuch Admin).
+
 ## Abgleich (n8n-Vorlage `wissen-sync`)
 
 Der Agent ist ein n8n-Workflow: `vorlagen/wissen-sync.n8n.json`. Er läuft **alle 5 Minuten** und auf Anstoß über den
 Webhook **„Jetzt abgleichen“**. Ein Lauf:
 
 1. liest den Ordner `ideen/` im Repo und jede Datei darin (Forgejo-API),
-2. liest `wissen.idee` (Stand des letzten Abgleichs), die offenen Erfassungen und die geltenden Entscheidungen (Agenten-API),
+2. liest `wissen.idee` (Stand des letzten Abgleichs), die offenen Erfassungen, die geltenden Entscheidungen und die
+   erledigten Aufträge (`GET /intern/vorgaenge/auftraege?von=wissen`, Agenten-API),
 3. plant im Code-Knoten „Plan“ (`planen` aus `vorlagen/abgleich.js`), was zu tun ist,
 4. führt je Idee aus: Commit ins Repo → Zeile in `wissen.idee` → Erfassung quittieren → Ereignisse. Scheitert der Commit
    (etwa weil jemand die Datei gerade geändert hat), endet es für diese Idee dort; der nächste Lauf plant neu.
@@ -121,6 +137,7 @@ Was wohin geht:
 | neue Datei am Pfad einer gelöschten Idee | eine neue Idee mit eigener Kennung (`<slug>-2` …), ohne die Entscheidungen der alten. Nur mit der `cockpit_id` der alten Idee im Frontmatter wird die alte Zeile wiederbelebt |
 | Entscheidung im Cockpit | `status` und `updated` in der Datei, Eintrag im Abschnitt `## Verlauf` mit Zeitpunkt, Wert, Person und Begründung als Zitat; bei „Nicht ausgereift“ Ereignis an den Ersteller, wenn die Idee aus einer Erfassung stammt |
 | Entscheidung im Cockpit zurückgenommen | Eintrag `- <Zeitpunkt> · Entscheidung zurückgenommen`, dann die wieder geltende Entscheidung (Status wie sie) oder, wenn keine mehr gilt, Status `open` |
+| erledigter Auftrag „Ticket erzeugen“ | Schlüssel in das Frontmatter `tickets` der Datei, siehe „Ticketschlüssel“ |
 | Statuswechsel oder Text im Repo | nur die Zeile in `wissen.idee`; das Cockpit selbst schreibt der Agent nie |
 | Datei im Repo gelöscht | Zeile markiert (`geloescht_am`, `geloescht_von = wissen-sync`), nie gelöscht |
 
@@ -134,6 +151,33 @@ steht er auf 10.000 Zeichen gekappt). Nennt er die geltende Entscheidung nicht, 
 Liefert die API die Höchstzahl von 500 Entscheidungen, nimmt der Agent keine Rücknahme ohne Ersatz an (eine fehlende kann
 dann auch nur aus der Liste gefallen sein). Diesen Eintrag nicht von Hand ändern; Text von Menschen (Beschreibung, Begründung) kann ihn nicht
 vortäuschen, weil der Agent solche Zeilen maskiert (`\`) bzw. als eingerücktes Zitat (`  > `) schreibt.
+
+### Ticketschlüssel
+
+Der Agent ergänzt `tickets: [<schluessel>]` und ändert sonst nichts (auch nicht `status`, `updated` oder den Verlauf).
+
+- Vorhandene Einträge bleiben. Eine Liste in eckigen Klammern und eine Blockliste werden verlängert; ein einzelner Wert oder
+  eine Aufzählung mit Kommas wird zur Liste. Steht der Schlüssel schon dort, passiert nichts.
+- Jede andere Zeile der Datei bleibt Byte für Byte stehen, auch die Zeilenenden.
+- Das Eintragen setzt „Zuletzt geändert“ der Idee im Cockpit neu. Erledigte (und verworfene) Ideen bleiben dadurch länger
+  in der Liste: die 90 Tage beginnen von vorn.
+- Im Zweifel schreibt er nichts: etwa bei einer Liste in eckigen Klammern über mehrere Zeilen, verschachtelten Einträgen,
+  `tickets :` oder `"tickets":`, Leerzeichen hinter einer `---`-Zeile oder einem Frontmatter ohne schließende Zeile. Der
+  Schlüssel fehlt dann im Repo, bis jemand die Datei vereinfacht; der Link im Cockpit ist davon unberührt. „Plan“ gibt je
+  Lauf einen Hinweis mit Pfad und Grund aus (`console.log`, sichtbar bei manueller Ausführung bzw. im Log von n8n).
+- Geschrieben wird nur, was wie ein Jira-Schlüssel aussieht (`ABC-123`).
+- Geschrieben wird nur in eine Datei, die seit dem letzten Abgleich unverändert ist. Wurde sie geändert, übernimmt ein Lauf
+  die Änderung und der nächste trägt ein. Bei einem Konflikt (E9, unten) wird nichts geschrieben, auch kein Schlüssel.
+- Wer den Schlüssel im Repo entfernt, bekommt ihn mit dem nächsten Abgleich zurück: der Auftrag steht weiter im Cockpit.
+- Die API liefert die jüngsten 500 erledigten Aufträge.
+
+**Aufträge nicht lesbar** (Cockpit antwortet nicht oder lehnt ab): Der übrige Abgleich läuft durch, danach endet der Lauf in
+n8n als Fehler („wissen-sync gestört: Aufträge lesen (HTTP …)“). Der nächste Lauf holt das Eintragen nach. **Datenbank beim
+Speichern weg:** Der Lauf endet als Fehler, ohne zu quittieren oder zu melden. War die Datei da schon ins Repo geschrieben,
+entfällt die Meldung „Neue Idee“ bzw. „Idee zur Überarbeitung zurück“; die Daten bleiben heil, der nächste Lauf zieht sie nach.
+
+**Fehlgeschlagene Ausführungen melden lassen:** Die Störungen oben stehen nur in n8n. Richten Sie dort einen Error-Workflow
+ein (Workflow → Settings → Error workflow), der fehlgeschlagene Ausführungen meldet.
 
 ### Einrichten in n8n
 
@@ -154,7 +198,7 @@ vortäuschen, weil der Agent solche Zeilen maskiert (`\`) bzw. als eingerücktes
    | Knoten | Zugang |
    | --- | --- |
    | „Forgejo Ordner lesen“, „Datei lesen“, „Forgejo schreiben“ | `Forgejo wissen-sync` |
-   | „Erfassungen lesen“, „Entscheidungen lesen“, „Quittieren“, „Ereignis senden“ | `Cockpit wissen-sync` |
+   | „Erfassungen lesen“, „Entscheidungen lesen“, „Aufträge lesen“, „Quittieren“, „Ereignis senden“ | `Cockpit wissen-sync` |
    | „Ideen lesen“, „Idee speichern“ | `Cockpit DB wissen-sync` |
    | „Jetzt abgleichen“ | `Webhook wissen-sync` |
 
@@ -199,6 +243,8 @@ Forgejo ihn wegen des SHA ab — auch dann wird nichts überschrieben.
 
 ### Grenzen
 
+- **Dateien müssen gültiges UTF-8 sein.** Andere (etwa Latin-1) rührt der Agent nicht an: nichts wird ins Repo oder nach
+  `wissen.idee` geschrieben, eine Entscheidung dazu bleibt unübernommen, „Plan“ gibt einen Hinweis aus. Als UTF-8 speichern.
 - Antwortet Forgejo auf den Ordner `ideen/` mit 404 (fehlt, aber auch bei falschem Repo, Zweig oder fehlendem Zugriff),
   gilt das Repo nur als leer, wenn `wissen.idee` keine lebenden Ideen hat; sonst bricht der Lauf ohne Schreiben ab (Fehler
   in der n8n-Ausführung: Einstellungen und Forgejo-Zugang prüfen).

@@ -1,5 +1,5 @@
--- Modul „Wissen“ (COPI-260): die Modul-View über `wissen.idee` (Fachmigration 0001) und `cockpit.entscheidung`, zur
--- `ansicht` in `cockpit-modul.yaml` (Liste+Detail mit Erfassen und Entscheiden).
+-- Modul „Wissen“ (COPI-260): die Modul-View über `wissen.idee` (Fachmigration 0001), `cockpit.entscheidung` und
+-- `cockpit.auftrag`, zur `ansicht` in `cockpit-modul.yaml` (Liste+Detail mit Erfassen, Entscheiden und Beauftragen).
 --
 -- **Welcher Stand gilt** (`stand`, daraus `status`):
 --   1. `erledigt` aus dem Repo geht allem vor: erledigt wird eine Idee nur im Repo, nach der Umsetzung.
@@ -11,10 +11,11 @@
 -- **Fenster:** gelöschte Ideen nie; verworfene und erledigte 90 Tage nach der letzten Änderung, alles andere immer (die
 -- Liste zeigt höchstens 200 Zeilen).
 --
--- `ticket` bleibt leer, bis Ideen mit Tickets verknüpft werden (Etappe 3b).
+-- `ticket` ist der Link des erledigten Auftrags „Ticket erzeugen“ (`auftraege` im Manifest, Kennung `ticket`), sonst leer.
+-- Die Bedingungen sind die des Modul-Vertrags; so trifft höchstens eine Zeile. Braucht Cockpit 2.6 (`cockpit.auftrag`).
 --
 -- Direkt auf Tabellen (Vertrag: für Kundenrollen keine Zwischen-View). Eigentümer ist die Rolle `cockpit`; sie braucht `SELECT`
--- auf `wissen.idee` (Fachmigration 0001) und besitzt `cockpit.entscheidung` ohnehin.
+-- auf `wissen.idee` (Fachmigration 0001) und besitzt `cockpit.entscheidung` und `cockpit.auftrag` ohnehin.
 CREATE OR REPLACE VIEW cockpit.v_modul_wissen_idee AS
 SELECT x.id,
        x.titel,
@@ -35,7 +36,7 @@ SELECT x.id,
             ELSE x.bereich END AS bereich,
        x.beschreibung,
        x.verlauf,
-       NULL::text AS ticket,
+       t.ergebnis_url AS ticket,
        x.pfad,
        x.erstellt_am
   FROM (
@@ -65,6 +66,9 @@ SELECT x.id,
          ) a ON true
         WHERE i.geloescht_am IS NULL
   ) x
+  LEFT JOIN cockpit.auftrag t
+    ON t.von_modul = 'wissen' AND t.vorgang_id = x.id AND t.kennung = 'ticket'
+   AND t.erledigt_am IS NOT NULL AND t.geloescht_am IS NULL
  WHERE x.wirksam NOT IN ('verworfen', 'erledigt')
     OR x.aktualisiert_am > now() - interval '90 days';
 

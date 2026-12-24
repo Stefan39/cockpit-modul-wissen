@@ -89,7 +89,7 @@ function zuweisungen(felder) {
 
 const NOTIZ = `## Wissen-Abgleich (wissen-sync)
 
-Gleicht \`ideen/*.md\` im Forgejo-Repo mit dem Cockpit-Modul „Wissen“ ab: alle 5 Minuten und per POST auf den Webhook „Jetzt abgleichen“.
+Gleicht \`ideen/*.md\` im Forgejo-Repo mit dem Cockpit-Modul „Wissen“ ab: alle 5 Minuten und per POST auf den Webhook „Jetzt abgleichen“. Schlüssel erzeugter Tickets landen im Frontmatter \`tickets\`.
 
 **Vor dem Aktivieren:**
 1. Knoten „Einstellungen“: Adressen von Forgejo und Cockpit, Repo \`owner/name\`, Zweig, E-Mail des Commit-Autors.
@@ -175,13 +175,40 @@ export function vorlageBauen() {
       parameters: http(`={{ ${E}.cockpitUrl }}/intern/vorgaenge/entscheidungen?modul=wissen`),
       credentials: COCKPIT,
     },
-    { name: 'Plan', type: 'n8n-nodes-base.code', typeVersion: 2, position: [1580, 100], parameters: { jsCode: codeKnoten('plan.js', true) } },
-    { name: 'Mit Commit?', type: 'n8n-nodes-base.if', typeVersion: 2.2, position: [1800, 100], parameters: wenn('mit-commit', '$json.commit !== null') },
+    {
+      name: 'Aufträge lesen',
+      type: 'n8n-nodes-base.httpRequest',
+      typeVersion: 4.2,
+      position: [1580, 100],
+      executeOnce: true,
+      onError: 'continueRegularOutput',
+      parameters: http(`={{ ${E}.cockpitUrl }}/intern/vorgaenge/auftraege?von=wissen`, { options: VOLL }),
+      credentials: COCKPIT,
+    },
+    // Unter „Plan“: n8n arbeitet den oberen Zweig zuerst ab, der übrige Abgleich läuft also durch, bevor der Lauf endet.
+    {
+      name: 'Aufträge gescheitert?',
+      type: 'n8n-nodes-base.if',
+      typeVersion: 2.2,
+      position: [1800, 420],
+      parameters: wenn('auftraege-gescheitert', '$json.statusCode !== 200 || !Array.isArray($json.body && $json.body.auftraege)'),
+    },
+    {
+      name: 'Aufträge gestört',
+      type: 'n8n-nodes-base.stopAndError',
+      typeVersion: 1,
+      position: [2020, 420],
+      parameters: {
+        errorMessage: "={{ 'wissen-sync gestört: Aufträge lesen (' + ($json.statusCode ? 'HTTP ' + $json.statusCode : 'keine Antwort') + '), der übrige Abgleich ist gelaufen' }}",
+      },
+    },
+    { name: 'Plan', type: 'n8n-nodes-base.code', typeVersion: 2, position: [1800, 100], parameters: { jsCode: codeKnoten('plan.js', true) } },
+    { name: 'Mit Commit?', type: 'n8n-nodes-base.if', typeVersion: 2.2, position: [2020, 100], parameters: wenn('mit-commit', '$json.commit !== null') },
     {
       name: 'Forgejo schreiben',
       type: 'n8n-nodes-base.httpRequest',
       typeVersion: 4.2,
-      position: [2020, 0],
+      position: [2240, 0],
       onError: 'continueErrorOutput',
       parameters: httpPost(`={{ ${E}.forgejoUrl }}/api/v1/repos/{{ ${E}.repo }}/contents`, 'JSON.stringify($json.forgejo)'),
       credentials: FORGEJO,
@@ -190,7 +217,7 @@ export function vorlageBauen() {
       name: 'Idee speichern',
       type: 'n8n-nodes-base.postgres',
       typeVersion: 2.6,
-      position: [2240, 100],
+      position: [2460, 100],
       onError: 'continueErrorOutput',
       parameters: {
         operation: 'executeQuery',
@@ -199,12 +226,22 @@ export function vorlageBauen() {
       },
       credentials: DATENBANK,
     },
-    { name: 'Mit Quittung?', type: 'n8n-nodes-base.if', typeVersion: 2.2, position: [2460, 100], parameters: wenn('mit-quittung', `${PLAN}.quittung !== null`) },
+    // Scheitert der Postgres-Knoten als Ganzes, reicht n8n trotz \`continueErrorOutput\` die Eingabe an Ausgang 0 weiter: dann
+    // fehlt die Spalte, die die Anweisung immer liefert. Ohne die Prüfung würde quittiert und gemeldet, was nicht gespeichert ist.
+    { name: 'Gespeichert?', type: 'n8n-nodes-base.if', typeVersion: 2.2, position: [2680, 100], parameters: wenn('gespeichert', '$json.geschrieben !== undefined') },
+    {
+      name: 'Speichern gestört',
+      type: 'n8n-nodes-base.stopAndError',
+      typeVersion: 1,
+      position: [2900, 420],
+      parameters: { errorMessage: 'wissen-sync gestört: Idee speichern (Datenbank), nichts quittiert und nichts gemeldet' },
+    },
+    { name: 'Mit Quittung?', type: 'n8n-nodes-base.if', typeVersion: 2.2, position: [2900, 100], parameters: wenn('mit-quittung', `${PLAN}.quittung !== null`) },
     {
       name: 'Quittieren',
       type: 'n8n-nodes-base.httpRequest',
       typeVersion: 4.2,
-      position: [2680, 0],
+      position: [3120, 0],
       parameters: httpPost(
         `={{ ${E}.cockpitUrl }}/intern/vorgaenge/erfassungen/{{ ${PLAN}.quittung.erfassung }}/uebernommen?modul=wissen`,
         `JSON.stringify({ vorgang_id: ${PLAN}.quittung.vorgang_id })`,
@@ -212,12 +249,12 @@ export function vorlageBauen() {
       ),
       credentials: COCKPIT,
     },
-    { name: 'Ereignisse aufteilen', type: 'n8n-nodes-base.code', typeVersion: 2, position: [2900, 100], parameters: { jsCode: codeKnoten('ereignisse.js', false) } },
+    { name: 'Ereignisse aufteilen', type: 'n8n-nodes-base.code', typeVersion: 2, position: [3340, 100], parameters: { jsCode: codeKnoten('ereignisse.js', false) } },
     {
       name: 'Ereignis senden',
       type: 'n8n-nodes-base.httpRequest',
       typeVersion: 4.2,
-      position: [3120, 100],
+      position: [3560, 100],
       onError: 'continueRegularOutput',
       parameters: httpPost(`={{ ${E}.cockpitUrl }}/intern/ereignis`, 'JSON.stringify($json.rumpf)'),
       credentials: COCKPIT,
@@ -238,12 +275,15 @@ export function vorlageBauen() {
     'Datei lesen': nach('Ideen lesen'),
     'Ideen lesen': nach('Erfassungen lesen'),
     'Erfassungen lesen': nach('Entscheidungen lesen'),
-    'Entscheidungen lesen': nach('Plan'),
+    'Entscheidungen lesen': nach('Aufträge lesen'),
+    'Aufträge lesen': { main: [[{ node: 'Plan', type: 'main', index: 0 }, { node: 'Aufträge gescheitert?', type: 'main', index: 0 }]] },
+    'Aufträge gescheitert?': nach('Aufträge gestört', null),
     Plan: nach('Mit Commit?'),
     'Mit Commit?': nach('Forgejo schreiben', 'Idee speichern'),
     // Zweiter Ausgang (Fehler, etwa geänderter SHA): Ende für diese Idee, der nächste Lauf plant neu.
     'Forgejo schreiben': nach('Idee speichern', null),
-    'Idee speichern': nach('Mit Quittung?', null),
+    'Idee speichern': nach('Gespeichert?', null),
+    'Gespeichert?': nach('Mit Quittung?', 'Speichern gestört'),
     'Mit Quittung?': nach('Quittieren', 'Ereignisse aufteilen'),
     Quittieren: nach('Ereignisse aufteilen'),
     'Ereignisse aufteilen': nach('Ereignis senden'),

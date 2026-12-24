@@ -5,17 +5,26 @@ Verwaltung → Betreuung freigeben (wie jedes Fachmodul).
 
 ## Rechte
 
-Das Modul bringt zwei eigene Rechte mit:
+Das Modul bringt drei eigene Rechte mit:
 
 | Recht | Erlaubt |
 | --- | --- |
 | `wissen.ideen_erfassen` („Ideen erfassen“) | Knopf und Formular „Idee erfassen“ |
 | `wissen.ideen_entscheiden` („Über Ideen entscheiden“) | Planen, „Nicht ausgereift“, Verwerfen, Zurücknehmen; Aufgaben unter „Freigaben“; das Widget „Ideen warten auf Entscheidung“; die Meldung „Neue Idee wartet auf Entscheidung“ |
+| `wissen.ticket_erzeugen` („Ticket erzeugen“) | Knopf „Ticket erzeugen“ an geplanten Ideen und den Auftrag zurückziehen |
 
-- **Betriebs-Admins** haben beide Rechte, ohne eigene Rolle.
+- **Betriebs-Admins** haben alle drei Rechte, ohne eigene Rolle.
 - **Mitarbeiter** sehen die Liste, bekommen die Rechte aber nur über eine eigene Rolle (Verwaltung → System → Rollen), etwa
   eine Rolle „Ideen“ mit `wissen.ideen_erfassen` für alle und eine Rolle „Ideen entscheiden“ für die, die entscheiden.
-- **Betreuung**: mit der Freigabe „Lesen und entscheiden“ beide Rechte, mit „Lesen“ keines.
+- **Betreuung**: mit der Freigabe „Lesen und entscheiden“ alle drei Rechte, mit „Lesen“ keines.
+
+## Ticket erzeugen
+
+Voraussetzung ist das Modul **„Tickets“**: eingerichtet, aktiv und mit laufendem Abgleich. Ohne es fehlt nur der Knopf; schon
+erzeugte Links bleiben. Zurückziehen lässt sich ein Auftrag, bis der Agent des Moduls „Tickets“ ihn angenommen hat. Der Link
+führt nur auf `atlassian.net`.
+
+**Filter:** Die Liste lässt sich nach Stand und Bereich filtern.
 
 ## Erfassungen verwerfen
 

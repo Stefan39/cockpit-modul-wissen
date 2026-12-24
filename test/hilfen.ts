@@ -25,7 +25,7 @@ export async function rolleCockpitVorbereiten(pool: pg.Pool): Promise<void> {
     END;
   $$`);
   await pool.query('GRANT USAGE ON SCHEMA cockpit TO cockpit');
-  await pool.query('GRANT SELECT ON cockpit.entscheidung TO cockpit');
+  await pool.query('GRANT SELECT ON cockpit.entscheidung, cockpit.auftrag TO cockpit');
 }
 
 /** Entfernt Views und Schema `wissen` (nur in der Testdatenbank), spielt die Fachmigrationen und die Views neu ein. */
@@ -33,6 +33,8 @@ export async function wissenNeuEinspielen(pool: pg.Pool): Promise<void> {
   await pool.query('DROP VIEW IF EXISTS cockpit.v_modul_wissen_idee, cockpit.v_modul_wissen_widget_offen');
   await pool.query('DROP SCHEMA IF EXISTS wissen CASCADE');
   await pool.query("DELETE FROM cockpit.entscheidung WHERE modul_kennung = 'wissen'");
+  // Aufträge lassen sich nicht löschen (Trigger); `TRUNCATE` geht daran vorbei, nur in der Testdatenbank.
+  await pool.query('TRUNCATE cockpit.auftrag');
   await fachMigrationenEinspielen(pool, FACH_ORDNER, 'test');
   for (const datei of VIEW_DATEIEN) {
     await pool.query(readFileSync(datei, 'utf8'));
@@ -77,4 +79,37 @@ export async function entscheiden(pool: pg.Pool, vorgang: string, wert: string, 
      VALUES ('wissen', $1, $2, $3, CASE WHEN $4 THEN $3 END, CASE WHEN $4 THEN now() END)`,
     [vorgang, wert, KONTO, zurueck],
   );
+}
+
+export interface AuftragWunsch {
+  readonly von?: string;
+  readonly kennung?: string;
+  /** Wie weit der Auftrag gegangen ist. */
+  readonly weg?: 'offen' | 'angenommen' | 'erledigt' | 'zurueckgezogen';
+  readonly schluessel?: string;
+}
+
+/** Ein Auftrag an das Modul „Tickets“, über dieselben Übergänge wie im Cockpit (der Trigger lässt nur diese zu). */
+export async function auftrag(pool: pg.Pool, vorgang: string, wunsch: AuftragWunsch = {}): Promise<void> {
+  const weg = wunsch.weg ?? 'erledigt';
+  const schluessel = wunsch.schluessel ?? 'ABC-1';
+  const angelegt = await pool.query<{ id: string }>(
+    `INSERT INTO cockpit.auftrag (von_modul, vorgang_id, kennung, an_modul, faehigkeit, inhalt, domains, beauftragt_von)
+     VALUES ($1, $2, $3, 'tickets', 'ticket', '{"titel": "Titel", "beschreibung": null}', '{atlassian.net}', $4) RETURNING id`,
+    [wunsch.von ?? 'wissen', vorgang, wunsch.kennung ?? 'ticket', KONTO],
+  );
+  const id = angelegt.rows[0]?.id;
+  if (weg === 'zurueckgezogen') {
+    await pool.query('UPDATE cockpit.auftrag SET geloescht_am = now(), geloescht_von = $2 WHERE id = $1', [id, KONTO]);
+  }
+  if (weg === 'angenommen' || weg === 'erledigt') {
+    await pool.query('UPDATE cockpit.auftrag SET angenommen_am = now() WHERE id = $1', [id]);
+  }
+  if (weg === 'erledigt') {
+    await pool.query('UPDATE cockpit.auftrag SET erledigt_am = now(), ergebnis_schluessel = $2, ergebnis_url = $3 WHERE id = $1', [
+      id,
+      schluessel,
+      `https://beispiel.atlassian.net/browse/${schluessel}`,
+    ]);
+  }
 }

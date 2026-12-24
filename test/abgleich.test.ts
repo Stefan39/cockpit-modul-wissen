@@ -1053,3 +1053,18 @@ describe('Rückmeldung an das Fachschema', () => {
     expect(zurueck.upserts.map((u) => u.still)).toEqual([undefined]);
   });
 });
+
+describe('Nachziehen nach verlorenem Speichern', () => {
+  const rumpf = `Text.\n\n## Verlauf\n\n${'- Notiz\n'.repeat(2000)}`;
+  const vorher = eingabe({ repoDateien: [datei('ideen/suche.md', ideeText({ title: 'Suche', status: 'open' }, rumpf))] });
+  const start: Eingabe = { ...anwenden(vorher, planen(vorher)), entscheidungen: [entscheidung('suche', 'verworfen', 'Zu teuer.')] };
+  const commit = planen(start).commits[0];
+  const nachgezogen = (inhalt: string): IdeeZeile | undefined => planen({ ...start, repoDateien: [datei('ideen/suche.md', inhalt)] }).upserts[0];
+
+  it('auch bei gekapptem Verlauf still; ein von Hand geänderter Eintrag oder früherer Verlauf nicht', () => {
+    const geschrieben = commit?.inhalt ?? '';
+    expect(nachgezogen(geschrieben)).toMatchObject({ status: 'verworfen', still: true });
+    expect(nachgezogen(geschrieben.replace('Zu teuer.', 'Doch nicht.'))?.still).toBeUndefined();
+    expect(nachgezogen(geschrieben.replace(/- Notiz\n(?=- 2026)/, '- Notiz von Hand\n'))?.still).toBeUndefined();
+  });
+});

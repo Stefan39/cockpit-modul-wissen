@@ -7,7 +7,13 @@ export const antwort = (body: unknown, statusCode = 200): Antwort => ({ statusCo
 export function forgejo(dateien: Map<string, string>, anfrage: Anfrage): Antwort {
   const pfad = anfrage.url.pathname;
   if (anfrage.methode === 'POST') {
-    const rumpf = JSON.parse(anfrage.rumpf ?? '') as { files: { path: string; content: string }[] };
+    const rumpf = JSON.parse(anfrage.rumpf ?? '') as { files: { operation: string; path: string; content: string; sha?: string }[] };
+    // Wie Forgejo: `update` nur mit dem SHA des jetzigen Stands, `create` nur ohne vorhandene Datei; sonst wird nichts geschrieben.
+    const passt = rumpf.files.every((d) => {
+      const jetzt = dateien.get(d.path);
+      return d.operation === 'create' ? jetzt === undefined : jetzt !== undefined && blobSha(jetzt) === d.sha;
+    });
+    if (!passt) return antwort({ message: 'sha does not match' }, 409);
     for (const d of rumpf.files) dateien.set(d.path, base64NachText(d.content));
     return antwort({}, 201);
   }

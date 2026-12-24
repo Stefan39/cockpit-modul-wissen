@@ -74,6 +74,12 @@ Das Passwort der Datenbankrolle `wissen_agent` (sie liest und schreibt nur `wiss
 docker compose exec cockpit-installer node dist/cli/index.js agent-zugang wissen
 ```
 
+In Coolify, auf dem Server (den Namen zeigt `docker ps`):
+
+```bash
+docker exec <installer-container> node dist/cli/index.js agent-zugang wissen
+```
+
 Es erscheint einmal; jeder weitere Aufruf ersetzt es.
 
 Mit dem Cockpit spricht der Agent nur über die Agenten-API: ein Token mit `vorgang_lesen` (Erfassungen, Entscheidungen und
@@ -136,12 +142,28 @@ Rolle, Passwort und Token; in n8n wird nur der Workflow getauscht. `<postgres-di
 
    Geben Sie die Passwörter ein, die in der `.env` (Coolify: in den Variablen) der Instanz stehen: die Datei setzt sie neu. Ohne
    diesen Schritt lehnt der Installer die Installation ab; das alte Modul läuft bis dahin unverändert.
+
+   Danach die Datei an beiden Orten entfernen:
+
+   ```bash
+   docker compose exec <postgres-dienst> rm /tmp/installer.sql
+   rm installer.sql
+   ```
+
+   In Coolify:
+
+   ```bash
+   docker exec <postgres-container> rm /tmp/installer.sql
+   rm installer.sql
+   ```
 5. Version 0.3.0 installieren wie oben unter „Installieren“. Bis zum ersten Lauf der neuen Vorlage zeigt die Liste den Stand aus
-   dem Repo und keine Ticket-Links.
+   dem Repo und keine Ticket-Links. Der Agent bekommt von der API nur die 500 jüngsten geltenden Entscheidungen und die 500
+   jüngsten erledigten Aufträge: ältere Entscheidungen und Ticket-Links, die die alten Views zeigten, kommen nicht mit.
 6. In n8n `vorlagen/wissen-sync.n8n.json` neu importieren, im Knoten „Einstellungen“ die Werte des alten Workflows eintragen und
    **an jedem Knoten den Zugang prüfen** (Tabelle unter „Einrichten in n8n“; neu ist „Rückmeldung speichern“). Ein Lauf von Hand,
    dann aktivieren und den alten Workflow entfernen. Nie beide gleichzeitig aktiv. `agent-zugang` ist nicht nötig (es ersetzte
-   das Passwort).
+   das Passwort). **Die Einstellungen des Workflows gehen beim Import verloren:** den Error-Workflow (Workflow → Settings,
+   siehe „Fehlgeschlagene Ausführungen melden lassen“) und, falls gesetzt, das Timeout vom alten Workflow übernehmen.
 7. Prüfen: Liste und Widget zeigen Stand und Ticket-Links wie vor dem Umstieg. Ideen, die schon vorher „nicht ausgereift“ waren,
    stehen weiter unter „Freigaben“.
 8. **Alte Views entfernen**, sobald das Modul läuft. Die beiden Views im Schema `cockpit` stören nicht, hängen aber an der Tabelle:
@@ -152,11 +174,25 @@ Rolle, Passwort und Token; in n8n wird nur der Workflow getauscht. `<postgres-di
      "DROP VIEW cockpit.v_modul_wissen_idee, cockpit.v_modul_wissen_widget_offen;"
    ```
 
+   In Coolify:
+
+   ```bash
+   docker exec -i <postgres-container> psql -U postgres -v ON_ERROR_STOP=1 -d <datenbank> -c \
+     "DROP VIEW cockpit.v_modul_wissen_idee, cockpit.v_modul_wissen_widget_offen;"
+   ```
+
    Wahlfrei danach: die übrig gebliebenen Leserechte der Rolle `cockpit` am Schema `wissen` zurücknehmen (sie braucht sie nicht
    mehr):
 
    ```bash
    docker compose exec -T <postgres-dienst> psql -U postgres -v ON_ERROR_STOP=1 -d <datenbank> -c \
+     "REVOKE ALL ON wissen.idee, wissen._migration FROM cockpit; REVOKE ALL ON SCHEMA wissen FROM cockpit;"
+   ```
+
+   In Coolify:
+
+   ```bash
+   docker exec -i <postgres-container> psql -U postgres -v ON_ERROR_STOP=1 -d <datenbank> -c \
      "REVOKE ALL ON wissen.idee, wissen._migration FROM cockpit; REVOKE ALL ON SCHEMA wissen FROM cockpit;"
    ```
 
@@ -204,7 +240,10 @@ vortäuschen, weil der Agent solche Zeilen maskiert (`\`) bzw. als eingerücktes
   bei einem Konflikt und bei unveränderter Datei.
 - **Zurückgenommene** nennt die API nicht, sie fehlen in der Liste. Bei weniger als 500 Einträgen setzt der Agent jede fehlende
   zurück; bei genau 500 nur eine, deren `entschieden_am` mehr als eine Minute jünger ist als der letzte Eintrag. Ab 500 geltenden
-  Entscheidungen bleibt die Rücknahme einer älteren unbemerkt: dann die Zeile von Hand angleichen.
+  Entscheidungen bleibt die Rücknahme einer älteren unbemerkt: dann die Spalten `entscheidung` und `entschieden_am` der Zeile
+  leeren **und** in der Datei im Repo `status` ändern (etwa auf `open`), sonst gilt weiter der dort stehende Stand.
+- Auch eine bei genau 500 Einträgen erkannte Rücknahme leert nur die Spalten: ins Repo schreibt der Agent sie dann nicht. Den
+  `status` in der Datei von Hand ändern.
 - Nur eine lesbare Liste (Antwort 200) ändert etwas; sonst endet der Lauf, ohne etwas zu ändern.
 - `ticket_url` ist der Link des erledigten Auftrags. Ein erledigter Auftrag lässt sich im Cockpit weder zurückziehen noch löschen,
   der Agent leert einen Link deshalb nie. Ist die Auftragsliste nicht lesbar oder der Auftrag nicht mehr unter den jüngsten 500,
@@ -212,6 +251,10 @@ vortäuschen, weil der Agent solche Zeilen maskiert (`\`) bzw. als eingerücktes
 - Das Übertragen setzt „Zuletzt geändert“ nicht neu, sonst stünde eine entschiedene Idee wieder unter „Freigaben“. Eine Rücknahme,
   die der Agent ins Repo schreibt, setzt es neu. Wird eine Entscheidung zwischen zwei Läufen getroffen und zurückgenommen, erfährt
   der Agent nichts davon.
+- Ebenso bleibt „Zuletzt geändert“, wenn der Agent nur nachzieht: nach einem Commit, dessen Antwort oder Speichern verloren
+  ging, und beim Setzen oder Auflösen der Konfliktmarke. Hat ein Mensch dabei Titel, Beschreibung, Bereich, Status, Pfad oder
+  den übrigen Verlauf geändert, wird es neu gesetzt, und eine „nicht ausgereifte“ Idee steht wieder unter „Freigaben“. Eine
+  Ausnahme: beim Auflösen darf der `status` der Datei auf den entschiedenen Wert gesetzt werden, ohne dass das zählt.
 
 ### Ticketschlüssel
 

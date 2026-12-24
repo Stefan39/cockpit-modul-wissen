@@ -24,6 +24,8 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
   let agent: pg.Pool;
   let entscheidungen: () => Antwort;
   let commitAbgelehnt: boolean;
+  let antwortVerloren: boolean;
+  let vorDemSchreiben: (() => void) | undefined;
   let dateien: Map<string, string>;
   let erfassungen: unknown[];
   let auftraege: () => Antwort;
@@ -36,7 +38,12 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
     const pfad = anfrage.url.pathname;
     return Promise.resolve().then(() => {
       if (anfrage.url.hostname === 'forgejo.example') {
-        return commitAbgelehnt && anfrage.methode === 'POST' ? antwort({}, 409) : forgejo(dateien, anfrage);
+        if (anfrage.methode !== 'POST') return forgejo(dateien, anfrage);
+        if (commitAbgelehnt) return antwort({}, 409);
+        vorDemSchreiben?.();
+        const geschrieben = forgejo(dateien, anfrage);
+        // Der Commit ist im Repo, die Antwort kommt nicht an.
+        return antwortVerloren ? antwort({}, 502) : geschrieben;
       }
       if (pfad === '/intern/vorgaenge/erfassungen') return antwort({ erfassungen });
       if (pfad === '/intern/vorgaenge/entscheidungen') return entscheidungen();
@@ -65,6 +72,8 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
     await ideenLeeren(pool);
     entscheidungen = () => antwort({ entscheidungen: [] });
     commitAbgelehnt = false;
+    antwortVerloren = false;
+    vorDemSchreiben = undefined;
     dateien = new Map([['ideen/suche.md', '---\ntitle: Suche\nstatus: planned\n---\n\nText.\n']]);
     erfassungen = [];
     anfragen = [];
@@ -250,6 +259,97 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
       expect(neu.rows).toEqual([{ status: 'gruen', stand: 'Geplant' }]);
       await lauf();
       expect(dateien.get('ideen/neu.md')).toContain('status: planned');
+    });
+
+    describe('der Commit steht im Repo, die Zeile noch nicht', () => {
+      const STOERUNGEN: [string, () => void, () => void][] = [
+        [
+          'die Antwort von Forgejo ging verloren',
+          () => {
+            antwortVerloren = true;
+          },
+          () => {
+            antwortVerloren = false;
+          },
+        ],
+        [
+          '„Idee speichern“ scheitert',
+          () => {
+            sqlFehler = (query) => query.includes('INSERT INTO wissen.idee');
+          },
+          () => {
+            sqlFehler = undefined;
+          },
+        ],
+      ];
+      const scheitern = async (stoeren: () => void, beheben: () => void): Promise<void> => {
+        gilt(eintrag('nicht_ausgereift'));
+        stoeren();
+        await lauf().catch(() => undefined);
+        expect(dateien.get('ideen/suche.md')).toContain('status: immature');
+        beheben();
+      };
+
+      it.each(STOERUNGEN)('%s: der nächste Lauf zieht nach, ohne die Zeile jünger als die Entscheidung zu machen', async (_, stoeren, beheben) => {
+        await scheitern(stoeren, beheben);
+        await lauf();
+        expect(await zeile()).toMatchObject({ stand: 'Nicht ausgereift', aktualisiert_am: new Date(AM) });
+        expect((await pool.query("SELECT status FROM wissen.idee WHERE id = 'suche'")).rows).toEqual([{ status: 'nicht_ausgereift' }]);
+      });
+
+      it.each(STOERUNGEN)('%s und ein Mensch hat inzwischen den Text überarbeitet: die Zeile wird jünger', async (_, stoeren, beheben) => {
+        await scheitern(stoeren, beheben);
+        dateien.set('ideen/suche.md', (dateien.get('ideen/suche.md') ?? '').replace('Text.', 'Überarbeitet.'));
+        await lauf();
+        expect((await zeile()).aktualisiert_am).not.toEqual(new Date(AM));
+      });
+    });
+
+    it('ein Mensch ändert die Datei zwischen Lesen und Schreiben: seine Änderung bleibt, der nächste Lauf meldet den Konflikt', async () => {
+      gilt(eintrag('nicht_ausgereift'));
+      const vonHand = '---\ntitle: Suche\nstatus: open\n---\n\nGleichzeitig geändert.\n';
+      vorDemSchreiben = () => dateien.set('ideen/suche.md', vonHand);
+      await lauf();
+      expect(dateien.get('ideen/suche.md')).toBe(vonHand);
+      vorDemSchreiben = undefined;
+      anfragen = [];
+      await lauf();
+      expect(dateien.get('ideen/suche.md')).toBe(vonHand);
+      expect(gesendet('/intern/ereignis').map((a) => a.rumpf)).toEqual([expect.stringContaining('wissen.konflikt')]);
+      // Überarbeitet: wieder eine Aufgabe unter „Freigaben“.
+      expect((await zeile()).aktualisiert_am).not.toEqual(new Date(AM));
+    });
+
+    describe('Konfliktmarke allein', () => {
+      const OFFEN = '---\ntitle: Suche\nstatus: open\n---\n\nText.\n';
+      const marke = async (): Promise<unknown> => (await pool.query<{ konflikt: string | null }>("SELECT konflikt FROM wissen.idee WHERE id = 'suche'")).rows[0]?.konflikt;
+      const stehtSeit = new Date('2026-12-24T08:00:00.000Z');
+      const konflikt = async (inhalt: string): Promise<void> => {
+        dateien.set('ideen/suche.md', inhalt);
+        gilt(eintrag('nicht_ausgereift'));
+        await lauf();
+        expect(await marke()).not.toBeNull();
+      };
+
+      it('setzen und auflösen ohne sichtbare Änderung lässt die Zeile so alt wie die Entscheidung', async () => {
+        await konflikt(OFFEN.replace('status: open', 'status: open\ntags: [neu]'));
+        expect((await zeile()).aktualisiert_am).toEqual(stehtSeit);
+        // Auflösen: nur den Status in der Datei angleichen.
+        dateien.set('ideen/suche.md', OFFEN.replace('status: open', 'status: immature'));
+        await lauf();
+        expect(await marke()).toBeNull();
+        expect((await zeile()).aktualisiert_am).toEqual(stehtSeit);
+      });
+
+      it('mit überarbeitetem Text wird die Zeile jünger, beim Setzen wie beim Auflösen', async () => {
+        await konflikt(OFFEN.replace('Text.', 'Überarbeitet.'));
+        expect((await zeile()).aktualisiert_am).not.toEqual(stehtSeit);
+        await pool.query("UPDATE wissen.idee SET aktualisiert_am = '2026-12-01T00:00:00Z' WHERE id = 'suche'");
+        dateien.set('ideen/suche.md', OFFEN.replace('status: open', 'status: immature').replace('Text.', 'Überarbeitet.'));
+        await lauf();
+        expect(await marke()).toBeNull();
+        expect((await zeile()).aktualisiert_am).not.toEqual(stehtSeit);
+      });
     });
   });
 });

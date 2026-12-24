@@ -13,6 +13,9 @@
  *   auch bei Konflikt und unveränderter Datei. Zurückgesetzt wird nach der 500er-Regel des Kerns; ein Link wird nie geleert
  *   (ein erledigter Auftrag lässt sich im Cockpit weder zurückziehen noch löschen). Übertragen allein lässt
  *   `aktualisiert_am` stehen (`still`).
+ *   `aktualisiert_am` bleibt auch, wenn nur nachgezogen wird, was nicht an einem Menschen liegt: der Entscheidungseintrag
+ *   eines Commits, dessen Antwort oder Speichern verloren ging, und das Setzen oder Auflösen der Konfliktmarke. Hat ein
+ *   Mensch dabei Pfad, Titel, Beschreibung, Bereich, Status oder den übrigen Verlauf geändert, wird die Zeile jünger.
  * - **Kennung** einer Datei (`wissen.idee.id`, Frontmatter `cockpit_id`): zuerst die Zeile mit demselben Pfad, sonst eine
  *   gültige und freie `cockpit_id` (Umbenennen behält so die Idee), sonst aus dem Dateinamen (`slug`), eindeutig mit `-2`, `-3`.
  *   Eine Datei ohne `cockpit_id`, die umbenannt wird, ist für das Cockpit eine neue Idee.
@@ -1049,7 +1052,8 @@ export function planen(eingabe) {
     const ausRepo = zeileAusDatei(d, id, alt, kontoNachPfad.get(d.pfad) ?? null);
     const e = entscheidungNachId.get(id);
     // Ungekürzt: in der Datenbank steht der Verlauf auf 10.000 Zeichen gekappt, die Datei ist maßgeblich.
-    const letzte = letzteEntscheidung(rumpfTeilen(frontmatterLesen(d.inhalt).rumpf).verlauf);
+    const verlauf = rumpfTeilen(frontmatterLesen(d.inhalt).rumpf).verlauf;
+    const letzte = letzteEntscheidung(verlauf);
     /** @type {{ ziel: string, eintraege: string[], e: Entscheidung | null, zurueck: boolean, marke: string } | null} */
     let aktion = null;
     // `erledigt` im Repo geht jeder Entscheidung vor (wie in der Modul-View): nie überschreiben, kein Konflikt.
@@ -1107,7 +1111,9 @@ export function planen(eingabe) {
       if (alt?.konflikt !== marke) {
         // Nie eine gelöschte Zeile durchreichen: dann die Zeile aus der Datei, ohne `blob_sha` (gilt weiter als geändert).
         const basis = alt !== undefined && alt.geloescht_am === null ? alt : { ...ausRepo, blob_sha: null };
-        plan.upserts.push({ ...basis, konflikt: marke });
+        // Die Marke allein ist keine Änderung; steht in der Datei Überarbeitetes, ist die Idee wieder eine Aufgabe.
+        const still = basis === alt && unberuehrt(alt, ausRepo, ausRepo.verlauf, undefined);
+        plan.upserts.push({ ...basis, konflikt: marke, ...(still ? { still } : {}) });
         plan.ereignisse.push({ idee: id, rumpf: { schluessel: `${MODUL}.konflikt`, daten: { titel: ereignisTitel(ausRepo.titel), idee: id } } });
       }
       continue;
@@ -1124,7 +1130,16 @@ export function planen(eingabe) {
       continue;
     }
 
-    if (alt === undefined || !zeileGleich(alt, ausRepo)) plan.upserts.push(ausRepo);
+    if (alt === undefined || !zeileGleich(alt, ausRepo)) {
+      // Nachziehen ohne Zutun eines Menschen: aufgelöste Konfliktmarke, oder der Commit steht schon im Repo (seine Antwort
+      // oder das Speichern ging verloren).
+      let still = alt !== undefined && alt.konflikt !== null && unberuehrt(alt, ausRepo, ausRepo.verlauf, e?.wert);
+      if (!still && alt !== undefined && e !== undefined && ausRepo.status === e.wert && letzte?.am === e.am && letzte?.wert === e.wert) {
+        const davor = verlaufOhneEintrag(verlauf, e);
+        still = davor !== undefined && unberuehrt(alt, ausRepo, davor, e.wert);
+      }
+      plan.upserts.push({ ...ausRepo, ...(still ? { still } : {}) });
+    }
     // Ohne Zeile wurde nie gemeldet (erst speichern, dann melden). Eine Erfassung aus dem Cockpit, deren Speichern scheiterte,
     // wird hier nachgeholt, auch im ersten Lauf.
     if (alt === undefined && ausRepo.status === 'offen' && (!ersterLauf || kontoNachPfad.has(d.pfad))) {
@@ -1139,6 +1154,36 @@ export function planen(eingabe) {
   }
   rueckmelden(plan, eingabe);
   return plan;
+}
+
+/**
+ * Der Verlauf ohne den Eintrag der Entscheidung `e` an seinem Ende, so gekappt wie in der Zeile; `undefined`, wenn er nicht
+ * genau so endet.
+ * @param {string | null} verlauf ungekürzt, aus der Datei
+ * @param {Entscheidung} e
+ * @returns {string | null | undefined}
+ */
+function verlaufOhneEintrag(verlauf, e) {
+  const ganz = (verlauf ?? '').trimEnd();
+  const eintrag = verlaufEintrag(e);
+  if (!ganz.endsWith(eintrag)) return undefined;
+  const rest = ganz.slice(0, -eintrag.length).trimEnd();
+  return rest.trim() === '' ? null : kappen(rest);
+}
+
+/**
+ * Trägt `neu` (aus der Datei) gegenüber der gespeicherten Zeile nichts, was ein Mensch geändert hat? `verlauf` ist der
+ * Verlauf, den die Zeile dann haben muss; `entschieden` der Status, den die Datei statt des bisherigen haben darf.
+ * @param {IdeeZeile} alt
+ * @param {IdeeZeile} neu
+ * @param {string | null} verlauf
+ * @param {string | undefined} entschieden
+ */
+function unberuehrt(alt, neu, verlauf, entschieden) {
+  /** @type {(keyof IdeeZeile)[]} */
+  const felder = ['pfad', 'titel', 'beschreibung', 'bereich'];
+  if (alt.geloescht_am !== null || !felder.every((f) => (alt[f] ?? null) === (neu[f] ?? null))) return false;
+  return (alt.verlauf?.trimEnd() ?? null) === (verlauf?.trimEnd() ?? null) && (neu.status === alt.status || neu.status === entschieden);
 }
 
 /**

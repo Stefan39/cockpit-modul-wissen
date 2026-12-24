@@ -9,21 +9,22 @@ Stand und Bereich filtern.
 
 ## Voraussetzungen
 
-- Cockpit **2.8.0** oder neuer mit eingerichtetem Installer
+- Cockpit **2.10.0** oder neuer mit eingerichtetem Installer
 - für „Ticket erzeugen“: das Modul „Tickets“ (`cockpit-modul-tickets`), sonst fehlt nur der Knopf
 - n8n für den Agenten `wissen-sync` (Vorlage `vorlagen/wissen-sync.n8n.json`)
 - Forgejo oder Gitea **1.20** oder neuer (API `POST /repos/{owner}/{repo}/contents`) für das Ideen-Repo; GitHub wird nicht
   unterstützt
 
 Installieren: im Cockpit unter Verwaltung → Module mit der Adresse `https://github.com/Stefan39/cockpit-modul-wissen` und der
-Version `0.3.0`. Danach den Agenten einrichten, oder von 0.2.1 umsteigen: siehe
+Version `0.4.0`. Danach unter Verwaltung → Module → Einrichten die Domain des Ticketsystems prüfen (vorbelegt: `atlassian.net`), die
+n8n-Vorlage herunterladen und das Token des Agenten erzeugen. Von 0.3.0 oder 0.2.1 kommend: siehe
 [`docs/handbuch/betreuer/wissen.md`](docs/handbuch/betreuer/wissen.md).
 
 ## Inhalt
 
 | Pfad | Was |
 | --- | --- |
-| `cockpit-modul.yaml` | Modul-Manifest: Menü, Widget, Rechte, Agent, Ereignisse, die Seite (`ansicht`) |
+| `cockpit-modul.yaml` | Modul-Manifest: Menü, Widget, Einstellung „Domain des Ticketsystems“, Rechte, Agent, Ereignisse, die Seite (`ansicht`) |
 | `sql/wissen/` | Fachmigrationen des Schemas `wissen` |
 | `sql/views/` | Modul-View und Widget-View |
 | `sql/rechte.sql` | Rechte der Rolle `wissen_agent` |
@@ -31,9 +32,9 @@ Version `0.3.0`. Danach den Agenten einrichten, oder von 0.2.1 umsteigen: siehe
 | `vorlagen/abgleich.js` | die Logik des Abgleichs als reines JavaScript |
 | `demo/ideen.sql` | erfundene Ideen für eine Demo-Instanz |
 | `docs/handbuch/benutzer/wissen.md` | Ideen erfassen und entscheiden |
-| `docs/handbuch/admin/wissen.md` | Rechte, Meldungen, Widget |
-| `docs/handbuch/betreuer/wissen.md` | Installieren, Umstieg von 0.2.1, Abgleich in n8n, Konflikte, Entwicklung |
-| `test/` | Manifest, Views, Installation und Umstieg, Abgleich-Logik, SQL und Vorlage |
+| `docs/handbuch/admin/wissen.md` | Rechte, Ticketsystem, Meldungen, Widget |
+| `docs/handbuch/betreuer/wissen.md` | Installieren, Einrichten, Update von 0.3.0 und 0.2.1, Abgleich in n8n, Konflikte, Entwicklung |
+| `test/` | Manifest, Views, Installation, Umstieg und Update, Einstellung, Token, Abgleich-Logik, SQL und Vorlage |
 
 ## Entwicklung
 

@@ -33,7 +33,7 @@ widgets:
       view: v_modul_wissen_widget_offen
 # Wohin Ticket-Links führen dürfen, stellt jede Instanz selbst ein (Verwaltung → Module → Einrichten, `domains_aus`).
 einstellungen:
-  - { kennung: ticketsystem, label: "Ticketsystem (erlaubte Domain für Ticket-Links)", typ: text, pflicht: true, standard: atlassian.net }
+  - { kennung: ticketsystem, label: "Domain des Ticketsystems", typ: text, pflicht: true, standard: atlassian.net }
 rechte:
   - kennung: ideen_erfassen
     name: Ideen erfassen

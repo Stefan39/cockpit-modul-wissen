@@ -86,7 +86,7 @@ describe('Manifest cockpit-modul.yaml', () => {
 
   it('fragt nur nach dem Ticketsystem: Pflicht, Text, mit atlassian.net vorbelegt', () => {
     expect(geprueft().einstellungen).toEqual([
-      { kennung: 'ticketsystem', label: 'Ticketsystem (erlaubte Domain für Ticket-Links)', typ: 'text', pflicht: true, standard: 'atlassian.net' },
+      { kennung: 'ticketsystem', label: 'Domain des Ticketsystems', typ: 'text', pflicht: true, standard: 'atlassian.net' },
     ]);
   });
 

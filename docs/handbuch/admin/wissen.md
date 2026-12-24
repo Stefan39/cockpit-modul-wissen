@@ -23,11 +23,22 @@ Das Modul bringt drei eigene Rechte mit:
 Ihr Betreuer richtet den Installer ein; installiert wird unter Verwaltung → Module (Handbuch für Betreuer). Nach einer
 Entscheidung folgen Stand, Widget und der Knopf „Ticket erzeugen“ mit dem nächsten Abgleich (höchstens rund 5 Minuten).
 
+## Ticketsystem einstellen
+
+Unter **Verwaltung → Module** beim Modul „Wissen“ auf **Einrichten** steht das Feld **„Domain des Ticketsystems“**.
+Tragen Sie dort die Adresse ein, unter der Ihr Ticketsystem erreichbar ist, nur den Namen, etwa `atlassian.net` (so ist es vorbelegt) oder `jira.ihre-firma.example`: ohne `https://` und ohne alles hinter dem Schrägstrich.
+Mehrere trennen Sie durch Komma.
+
+- Nur Ticket-Links, die dorthin führen, lassen sich anklicken. Andere stehen als reiner Text da. Das schützt davor, dass ein
+  Link auf eine fremde Seite führt.
+- Eine Änderung wirkt sofort. Ein schon erteilter Auftrag „Ticket erzeugen“ behält die Adresse, die beim Klick galt. Stellen
+  Sie das Feld deshalb ein, bevor jemand das erste Ticket erzeugt: sonst kann der Auftrag auf „In Arbeit“ stehen bleiben.
+- Das Modul „Tickets“ hat ab Version 0.3.0 eine eigene Einstellung für das Ticketsystem. Tragen Sie in beiden dasselbe ein.
+
 ## Ticket erzeugen
 
 Voraussetzung ist das Modul **„Tickets“**: eingerichtet, aktiv und mit laufendem Abgleich. Ohne es fehlt nur der Knopf; schon
-erzeugte Links bleiben. Zurückziehen lässt sich ein Auftrag, bis der Agent des Moduls „Tickets“ ihn angenommen hat. Der Link
-führt nur auf `atlassian.net`.
+erzeugte Links bleiben. Zurückziehen lässt sich ein Auftrag, bis der Agent des Moduls „Tickets“ ihn angenommen hat.
 
 **Filter:** Die Liste lässt sich nach Stand und Bereich filtern.
 

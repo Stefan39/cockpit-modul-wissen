@@ -126,7 +126,7 @@ describe.skipIf(!testDatenbankUrl)('Update, Einstellung und Token (echte Datenba
       await installieren();
       const basis = '/verwaltung/system/module/wissen';
       const { html } = await seite(instanz, `${basis}/einrichten`);
-      for (const text of ['Ticketsystem (erlaubte Domain für Ticket-Links)', `${basis}/vorlage/1`, `${basis}/agent/wissen-sync/token`]) {
+      for (const text of ['Domain des Ticketsystems', `${basis}/vorlage/1`, `${basis}/agent/wissen-sync/token`]) {
         expect(html).toContain(text);
       }
       expect((await seite(instanz, `${basis}/vorlage/1`)).html).toBe(readFileSync(VORLAGE_DATEI, 'utf8'));

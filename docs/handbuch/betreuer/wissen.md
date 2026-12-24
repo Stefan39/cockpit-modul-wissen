@@ -1,25 +1,33 @@
 # Modul „Wissen“ einrichten (Betreuer)
 
-Voraussetzung: Cockpit **2.6.0** oder neuer (`kern: ">=2.6.0"` im Manifest); für „Ticket erzeugen“ zusätzlich das Modul
-„Tickets“ (`cockpit-modul-tickets`, Fähigkeit `ticket`). Wer von 0.1.0 kommt, liest zuerst „Umstieg von 0.1.0“.
+Voraussetzung: Cockpit **2.8.0** oder neuer (`kern: ">=2.8.0"` im Manifest) mit eingerichtetem
+[Installer](https://github.com/Stefan39/cockpit/blob/main/docs/handbuch/betreuer/ersteinrichtung.md#installer-einrichten-freiwillig);
+für „Ticket erzeugen“ zusätzlich das Modul „Tickets“ (`cockpit-modul-tickets`, Fähigkeit `ticket`). Der Installer legt Schema,
+Tabellen, Views und Datenbankrollen an; die Daten schreibt der Agent. Das Cockpit selbst schreibt nie in `wissen.*`.
 
-Das Cockpit spielt weder Fachmigrationen noch
-Views ein und schreibt nie in `wissen.*`: das tut der Einrichter, die Daten schreibt der Agent.
+Der Agent `wissen-sync` ist ein n8n-Workflow (unten „Abgleich“). Ohne ihn kommen keine Ideen an, und Entscheidungen stehen
+nicht in der Liste.
+
+Von Hand eingerichtet (bis Version 0.2.1)? Dann weiter bei [„Von 0.2.1 umsteigen“](#von-021-umsteigen). Das Einrichten ohne
+Installer beschreibt nur noch
+[der Stand 0.2.1](https://github.com/Stefan39/cockpit-modul-wissen/blob/fe298a6/docs/handbuch/betreuer/wissen.md).
 
 ## Aufbau
 
 | Teil | Datei | Wer schreibt |
 | --- | --- | --- |
-| Fachschema `wissen` (Tabelle `idee`, Buchführung `_migration`) | `sql/wissen/0001_idee.sql`, `0002_abgleich.sql` | der Agent `wissen-sync` |
-| Modul-View | `sql/cockpit/v_modul_wissen_idee.sql` | niemand (liest `wissen.idee`, `cockpit.entscheidung` und `cockpit.auftrag`) |
-| Widget-View | `sql/cockpit/v_modul_wissen_widget_offen.sql` | niemand |
+| Fachschema `wissen` (Tabelle `idee`, Buchführung `_migration`) | `sql/wissen/0001_idee.sql`, `0002_abgleich.sql`, `0003_rueckmeldung.sql` | der Agent `wissen-sync` |
+| Rechte der Rolle `wissen_agent` | `sql/rechte.sql` | – |
+| Modul-View | `sql/views/v_modul_wissen_idee.sql` | niemand (liest nur `wissen.idee`) |
+| Widget-View | `sql/views/v_modul_wissen_widget_offen.sql` | niemand |
 | Manifest | `cockpit-modul.yaml` | – |
 | n8n-Vorlage | `vorlagen/wissen-sync.n8n.json` (erzeugt aus `vorlagen/abgleich.js`, `vorlagen/knoten/`, `vorlagen/sql/`) | – |
 | Demo-Daten | `demo/ideen.sql` | nur für eine Demo-Instanz |
 
 Was ein Mensch tut, bleibt im Cockpit: Erfassungen in `cockpit.erfassung`, Entscheidungen samt Begründung in
 `cockpit.entscheidung` und `cockpit.entscheidung_begruendung`, Aufträge „Ticket erzeugen“ in `cockpit.auftrag`. Der Agent holt
-alles über die Agenten-API ab.
+alles über die Agenten-API ab. Die Views eines installierten Moduls lesen nichts in `cockpit`: was die Liste braucht, trägt der
+Agent in `wissen.idee` ein (`entscheidung`, `entschieden_am`, `ticket_url`).
 
 ## Welcher Stand gilt
 
@@ -28,98 +36,129 @@ vom englischen Frontmatter `open`, `planned`, `immature`, `rejected`, `done`). D
 Cockpit, in dieser Reihenfolge:
 
 1. **`erledigt` im Repo geht allem vor.** Erledigt wird eine Idee nur im Repo, nach der Umsetzung.
-2. **Sonst die geltende Entscheidung im Cockpit**: die jüngste nicht zurückgenommene des Moduls `wissen` für die `id`. Ein
-   Wert, den das Manifest nicht mehr kennt, zählt nicht.
+2. **Sonst die geltende Entscheidung im Cockpit** (`wissen.idee.entscheidung`): die jüngste nicht zurückgenommene. Ein Wert,
+   den das Manifest nicht mehr kennt, zählt nicht.
 3. **Ohne Entscheidung der Stand aus dem Repo.**
 
-Die Farbe: offen rot, nicht ausgereift gelb, geplant, verworfen und erledigt grün. So wirkt eine Entscheidung sofort, auch
-bevor der Agent sie ins Repo geschrieben hat; und eine Idee, die im Repo schon `planned` war, als das Modul kam, ist nicht
-offen. Das Widget zählt genau die roten Zeilen.
+Die Farbe: offen rot, nicht ausgereift gelb, geplant, verworfen und erledigt grün. Eine Idee, die im Repo schon `planned` war,
+als das Modul kam, ist nicht offen. Das Widget zählt genau die roten Zeilen.
+
+**Verzug:** Entscheidungskarte, die Marke „Geplant · Name“ und „Freigaben“ stimmen sofort, die liest das Cockpit selbst. Stand,
+Farbe, Widget, der Knopf „Ticket erzeugen“ und die Spalte „Ticket“ folgen mit dem nächsten Abgleich (höchstens rund 5 Minuten).
 
 **Fenster:** gelöschte Ideen (`geloescht_am`) nie; verworfene und erledigte 90 Tage nach der letzten Änderung (Repo oder
 Entscheidung); alles andere immer.
 
 ## Einrichten
 
-Reihenfolge wie bei jedem Fachmodul: Fachmigrationen → Rechte → Views → Manifest. `<pg>` steht für den Postgres-Dienst,
-`<db>` für die Datenbank des Cockpits.
+### 1. Installieren
 
-### 1. Fachmigrationen
+Eine [Sicherung der Datenbank](https://github.com/Stefan39/cockpit/blob/main/docs/handbuch/betreuer/sicherung.md) anlegen, dann
+im Cockpit unter **Verwaltung → Module → Modul hinzufügen**:
 
-In Nummernfolge, jede Datei genau einmal (eine schon gebuchte bricht mit „schon eingespielt“ ab); die Herkunft kommt über
-`PGOPTIONS` in die Buchführung `wissen._migration`. Ein eigenes Werkzeug, das gebuchte Dateien überspringt, tut dasselbe:
+| Feld | Wert |
+| --- | --- |
+| Adresse | `https://github.com/Stefan39/cockpit-modul-wissen` |
+| Version | `0.3.0` |
+
+**Paket prüfen**, dann **Installation beantragen**. Wer freigibt, steht im
+[Admin-Handbuch des Cockpits](https://github.com/Stefan39/cockpit/blob/main/docs/handbuch/admin/module.md). Spätere Versionen
+installieren Sie genauso; das Passwort des Agenten bleibt dabei. Danach: Rechte an Mitarbeiter vergeben (Handbuch Admin), auf
+der Betreiber-Instanz die Betreuer-Freigabe setzen.
+
+### 2. Zugänge für den Agenten
+
+Das Passwort der Datenbankrolle `wissen_agent` (sie liest und schreibt nur `wissen.idee`, kein `DELETE`, nichts in `cockpit`):
 
 ```bash
-for f in 0001_idee 0002_abgleich; do
-  docker compose exec -T -e PGOPTIONS="-c fach.herkunft=cockpit-modul-wissen@<commit>:wissen/$f.sql" <pg> \
-    psql -U postgres -v ON_ERROR_STOP=1 -d <db> < sql/wissen/$f.sql
-done
+docker compose exec cockpit-installer node dist/cli/index.js agent-zugang wissen
 ```
 
-0002 legt die Spalte `konflikt` an (welchen Konflikt der Agent schon gemeldet hat, siehe „Abgleich“) und macht den Pfad nur
-unter lebenden Ideen eindeutig: eine gelöschte Idee gibt ihren Pfad frei.
+Es erscheint einmal; jeder weitere Aufruf ersetzt es.
 
-### 2. Rolle für den Agenten
-
-Der Agent schreibt nur in `wissen`, nie in `cockpit`. Eine eigene Rolle, angelegt vom Einrichter (nicht von der Migration):
-
-```sql
-CREATE ROLE wissen_agent LOGIN PASSWORD '<aus dem Passwortspeicher>';
-GRANT USAGE ON SCHEMA wissen TO wissen_agent;
-GRANT SELECT, INSERT, UPDATE ON wissen.idee TO wissen_agent;
-GRANT SELECT ON wissen._migration TO wissen_agent;
--- kein DELETE (die Tabellen lehnen es ohnehin ab), kein Recht auf cockpit.*, kein CREATE
-```
-
-Der Agent markiert verschwundene Dateien (`geloescht_am`, `geloescht_von`), statt zu löschen. Mit dem Cockpit spricht er nur
-über die Agenten-API: ein Token mit `vorgang_lesen` (Erfassungen, Entscheidungen und erledigte Aufträge lesen) und `modul_schreiben` (Erfassungen
-quittieren, Ereignisse auslösen):
+Mit dem Cockpit spricht der Agent nur über die Agenten-API: ein Token mit `vorgang_lesen` (Erfassungen, Entscheidungen und
+erledigte Aufträge lesen) und `modul_schreiben` (Erfassungen quittieren, Ereignisse auslösen):
 
 ```bash
 docker compose exec cockpit node dist/cli/index.js api-token-erzeugen --name wissen-sync --scope vorgang_lesen --scope modul_schreiben
 ```
 
-Den Token legt der Einrichter in n8n ab, nie im Repo.
+Passwort und Token legt der Einrichter in n8n ab, nie im Repo.
 
-### 3. Views
+### Links zu anderen Ticketsystemen
 
-```bash
-docker compose exec -T <pg> psql -U postgres -v ON_ERROR_STOP=1 -d <db> < sql/cockpit/v_modul_wissen_idee.sql
-docker compose exec -T <pg> psql -U postgres -v ON_ERROR_STOP=1 -d <db> < sql/cockpit/v_modul_wissen_widget_offen.sql
-```
+Der Link „Ticket“ führt nur auf `atlassian.net`. Liegt Ihr Ticketsystem woanders, brauchen Sie ein eigenes Repo: dieses
+öffentlich forken, in `cockpit-modul.yaml` die `domains` (Spalte `ticket` und Auftrag) und `quelle` ändern, den Stand mit
+`v<version>` taggen und den Fork installieren. Ein Fork ist eine **fremde Quelle**: installieren darf ihn nur ein
+Betriebs-Admin, mit dem Häkchen „Ich vertraue dieser Quelle“; auf der Betreiber-Instanz auch der Betreuer. Der Installer
+ersetzt nur ein Modul mit derselben `quelle`: Ist das Modul schon von Hand eingerichtet, setzen Sie zuerst dort `quelle` auf den
+Fork (`modul-einspielen`).
 
-Beide Dateien übergeben die View am Ende der Rolle `cockpit` (`ALTER VIEW … OWNER TO cockpit`). Beide lesen direkt aus
-Tabellen (Vertrag für Kundenrollen), deshalb steht die Regel für den Stand in beiden.
+## Von 0.2.1 umsteigen
 
-### 4. Manifest
+Für eine Instanz, auf der das Modul von Hand eingerichtet wurde (auch ab 0.1.0 und 0.2.0). Die Ideen bleiben, der Agent behält
+Rolle, Passwort und Token; in n8n wird nur der Workflow getauscht. `<postgres-dienst>` steht für den Postgres-Dienst,
+`<datenbank>` für die Datenbank des Cockpits.
 
-```bash
-docker compose exec -T cockpit node dist/cli/index.js modul-einspielen \
-  --herkunft "cockpit-modul-wissen@<commit>:cockpit-modul.yaml" < cockpit-modul.yaml
-docker compose exec cockpit node dist/cli/index.js module-auflisten
-```
+1. Cockpit auf 2.8.0 oder neuer bringen und den
+   [Installer einrichten](https://github.com/Stefan39/cockpit/blob/main/docs/handbuch/betreuer/ersteinrichtung.md#installer-einrichten-freiwillig).
+2. **Sicherung** anlegen, mit den Rollen
+   ([Sicherung und Wiederherstellung](https://github.com/Stefan39/cockpit/blob/main/docs/handbuch/betreuer/sicherung.md)). Bis zur
+   Installation läuft das alte Modul weiter; **nach der Installation führt nur die Sicherung zurück.**
+3. In n8n den Workflow deaktivieren und **warten, bis keine Ausführung mehr läuft** (n8n → Executions). Das Deaktivieren hält eine
+   laufende Ausführung nicht an.
+4. Das vorhandene Schema an den Installer übergeben. Das SQL erzeugt der Dienst des Installers, mit dessen Umgebung:
 
-`modul-einspielen` prüft Schema und Kernversion, dass `wissen` mindestens bis 0002 eingespielt ist, und die Modul-View gegen
-den Vertrag. Die Widget-View prüft der Kern erst beim Lesen; ist sie kaputt, zeigt das Widget den Fehlerzustand und der Grund
-steht im Log.
+   ```bash
+   docker compose run --rm --no-deps -T cockpit-installer node dist/cli/index.js installer-sql --schema wissen > installer.sql
+   docker compose cp installer.sql <postgres-dienst>:/tmp/installer.sql
+   docker compose exec <postgres-dienst> psql -U postgres -d <datenbank>
+   ```
 
-Danach: Rechte an Mitarbeiter vergeben (Handbuch Admin), auf der Betreiber-Instanz die Betreuer-Freigabe setzen.
+   In Coolify, auf dem Server, im laufenden Container des Installers (den Namen der Container zeigt `docker ps`):
 
-## Umstieg von 0.2.0 auf 0.2.1
+   ```bash
+   docker exec <installer-container> node dist/cli/index.js installer-sql --schema wissen > installer.sql
+   docker cp installer.sql <postgres-container>:/tmp/installer.sql
+   docker exec -it <postgres-container> psql -U postgres -d <datenbank>
+   ```
 
-Nur der Workflow ändert sich: Ein Datenbankfehler beim Speichern beendet den Lauf jetzt sichtbar als Fehler, und die Meldung
-„Neue Idee“ wird nachgeholt. Das Manifest 0.2.1 einspielen (Schritt 4), dann den Workflow tauschen wie in Schritt 3 unten.
+   Der Befehl führt nichts aus; die Rollennamen nimmt er aus den Adressen des Installers. Dann in `psql`, wie in
+   [Schritt 3 der Ersteinrichtung](https://github.com/Stefan39/cockpit/blob/main/docs/handbuch/betreuer/ersteinrichtung.md#3-als-superuser-ausführen):
 
-## Umstieg von 0.1.0
+   ```
+   \set ON_ERROR_STOP on
+   \prompt 'Passwort für cockpit_installer: ' installer_passwort
+   \prompt 'Passwort für cockpit_leser: ' leser_passwort
+   \i /tmp/installer.sql
+   \q
+   ```
 
-Keine neue Fachmigration, keine neuen Rechte für `wissen_agent`, derselbe Token. In dieser Reihenfolge:
+   Geben Sie die Passwörter ein, die in der `.env` (Coolify: in den Variablen) der Instanz stehen: die Datei setzt sie neu. Ohne
+   diesen Schritt lehnt der Installer die Installation ab; das alte Modul läuft bis dahin unverändert.
+5. Version 0.3.0 installieren wie oben unter „Installieren“. Bis zum ersten Lauf der neuen Vorlage zeigt die Liste den Stand aus
+   dem Repo und keine Ticket-Links.
+6. In n8n `vorlagen/wissen-sync.n8n.json` neu importieren, im Knoten „Einstellungen“ die Werte des alten Workflows eintragen und
+   **an jedem Knoten den Zugang prüfen** (Tabelle unter „Einrichten in n8n“; neu ist „Rückmeldung speichern“). Ein Lauf von Hand,
+   dann aktivieren und den alten Workflow entfernen. Nie beide gleichzeitig aktiv. `agent-zugang` ist nicht nötig (es ersetzte
+   das Passwort).
+7. Prüfen: Liste und Widget zeigen Stand und Ticket-Links wie vor dem Umstieg. Ideen, die schon vorher „nicht ausgereift“ waren,
+   stehen weiter unter „Freigaben“.
+8. **Alte Views entfernen**, sobald das Modul läuft. Die beiden Views im Schema `cockpit` stören nicht, hängen aber an der Tabelle:
+   eine spätere Version, die den Typ einer Spalte ändert, scheitert, solange es sie gibt. Als Superuser:
 
-1. Cockpit auf 2.6.0 oder neuer bringen.
-2. Die Modul-View neu einspielen (Schritt 3 oben) und das Manifest einspielen (Schritt 4).
-3. In n8n den alten Workflow deaktivieren, `vorlagen/wissen-sync.n8n.json` neu importieren und im Knoten „Einstellungen“ die
-   eigenen Werte eintragen. **Danach an jedem Knoten den Zugang prüfen** (Tabelle unter „Einrichten in n8n“); neu ist
-   „Aufträge lesen“. Ein Lauf von Hand, dann aktivieren und den alten Workflow entfernen. Nie beide gleichzeitig aktiv.
-4. Mitarbeitern bei Bedarf das Recht `wissen.ticket_erzeugen` geben (Handbuch Admin).
+   ```bash
+   docker compose exec -T <postgres-dienst> psql -U postgres -v ON_ERROR_STOP=1 -d <datenbank> -c \
+     "DROP VIEW cockpit.v_modul_wissen_idee, cockpit.v_modul_wissen_widget_offen;"
+   ```
+
+   Wahlfrei danach: die übrig gebliebenen Leserechte der Rolle `cockpit` am Schema `wissen` zurücknehmen (sie braucht sie nicht
+   mehr):
+
+   ```bash
+   docker compose exec -T <postgres-dienst> psql -U postgres -v ON_ERROR_STOP=1 -d <datenbank> -c \
+     "REVOKE ALL ON wissen.idee, wissen._migration FROM cockpit; REVOKE ALL ON SCHEMA wissen FROM cockpit;"
+   ```
 
 ## Abgleich (n8n-Vorlage `wissen-sync`)
 
@@ -130,7 +169,9 @@ Webhook **„Jetzt abgleichen“**. Ein Lauf:
 2. liest `wissen.idee` (Stand des letzten Abgleichs), die offenen Erfassungen, die geltenden Entscheidungen und die
    erledigten Aufträge (`GET /intern/vorgaenge/auftraege?von=wissen`, Agenten-API),
 3. plant im Code-Knoten „Plan“ (`planen` aus `vorlagen/abgleich.js`), was zu tun ist,
-4. führt je Idee aus: Commit ins Repo → Zeile in `wissen.idee` → Erfassung quittieren → Ereignisse. Scheitert der Commit
+4. trägt zuerst Entscheidungen und Ticket-Links in `wissen.idee` ein (Knoten „Rückmeldung speichern“, siehe
+   „Entscheidungen und Ticket-Links“),
+5. führt je Idee aus: Commit ins Repo → Zeile in `wissen.idee` → Erfassung quittieren → Ereignisse. Scheitert der Commit
    (etwa weil jemand die Datei gerade geändert hat), endet es für diese Idee dort; der nächste Lauf plant neu.
 
 Was wohin geht:
@@ -157,6 +198,21 @@ Liefert die API die Höchstzahl von 500 Entscheidungen, nimmt der Agent keine R�
 dann auch nur aus der Liste gefallen sein). Diesen Eintrag nicht von Hand ändern; Text von Menschen (Beschreibung, Begründung) kann ihn nicht
 vortäuschen, weil der Agent solche Zeilen maskiert (`\`) bzw. als eingerücktes Zitat (`  > `) schreibt.
 
+### Entscheidungen und Ticket-Links
+
+- Die geltende Entscheidung steht in `entscheidung` und `entschieden_am`, unabhängig davon, ob der Commit ins Repo gelingt, auch
+  bei einem Konflikt und bei unveränderter Datei.
+- **Zurückgenommene** nennt die API nicht, sie fehlen in der Liste. Bei weniger als 500 Einträgen setzt der Agent jede fehlende
+  zurück; bei genau 500 nur eine, deren `entschieden_am` mehr als eine Minute jünger ist als der letzte Eintrag. Ab 500 geltenden
+  Entscheidungen bleibt die Rücknahme einer älteren unbemerkt: dann die Zeile von Hand angleichen.
+- Nur eine lesbare Liste (Antwort 200) ändert etwas; sonst endet der Lauf, ohne etwas zu ändern.
+- `ticket_url` ist der Link des erledigten Auftrags. Ein erledigter Auftrag lässt sich im Cockpit weder zurückziehen noch löschen,
+  der Agent leert einen Link deshalb nie. Ist die Auftragsliste nicht lesbar oder der Auftrag nicht mehr unter den jüngsten 500,
+  bleibt der Link stehen.
+- Das Übertragen setzt „Zuletzt geändert“ nicht neu, sonst stünde eine entschiedene Idee wieder unter „Freigaben“. Eine Rücknahme,
+  die der Agent ins Repo schreibt, setzt es neu. Wird eine Entscheidung zwischen zwei Läufen getroffen und zurückgenommen, erfährt
+  der Agent nichts davon.
+
 ### Ticketschlüssel
 
 Der Agent ergänzt `tickets: [<schluessel>]` und ändert sonst nichts (auch nicht `status`, `updated` oder den Verlauf).
@@ -176,6 +232,10 @@ Der Agent ergänzt `tickets: [<schluessel>]` und ändert sonst nichts (auch nich
 - Wer den Schlüssel im Repo entfernt, bekommt ihn mit dem nächsten Abgleich zurück: der Auftrag steht weiter im Cockpit.
 - Die API liefert die jüngsten 500 erledigten Aufträge.
 
+**Schema ohne Fachmigration 0003** (neue Vorlage vor der Installation von 0.3.0): Der Lauf endet am Knoten „Ideen lesen“ mit
+`column "entscheidung" does not exist`, ohne etwas zu schreiben. Die alte Vorlage läuft auch gegen 0.3.0 fehlerfrei, trägt aber
+weder Entscheidungen noch Links ein.
+
 **Aufträge nicht lesbar** (Cockpit antwortet nicht oder lehnt ab): Der übrige Abgleich läuft durch, danach endet der Lauf in
 n8n als Fehler („wissen-sync gestört: Aufträge lesen (HTTP …)“). Der nächste Lauf holt das Eintragen nach. **Datenbank beim
 Speichern weg oder ohne Recht:** Der Lauf endet als Fehler, für die betroffenen Ideen ohne Quittung und Meldung. Die Daten
@@ -193,7 +253,7 @@ ein (Workflow → Settings → Error workflow), der fehlgeschlagene Ausführunge
    | --- | --- | --- |
    | `Forgejo wissen-sync` | Header Auth | Name `Authorization`, Wert `token <Forgejo-Token>`. Token nur für das Ideen-Repo, Recht „repository: read and write“ |
    | `Cockpit wissen-sync` | Header Auth | Name `Authorization`, Wert `Bearer <cpk_…>` aus `api-token-erzeugen` (oben, Scopes `vorgang_lesen` + `modul_schreiben`) |
-   | `Cockpit DB wissen-sync` | Postgres | die Rolle `wissen_agent` (oben), Datenbank des Cockpits |
+   | `Cockpit DB wissen-sync` | Postgres | die Rolle `wissen_agent` mit dem Passwort aus `agent-zugang` (oben), Datenbank des Cockpits |
    | `Webhook wissen-sync` | Header Auth | ein selbst gewählter Kopf, etwa Name `X-Wissen-Sync`, Wert ein langes Zufallswort; schützt „Jetzt abgleichen“ |
 
 2. **Importieren:** n8n → Workflows → Import from File → `vorlagen/wissen-sync.n8n.json`. **Danach jeden Knoten mit
@@ -205,7 +265,7 @@ ein (Workflow → Settings → Error workflow), der fehlgeschlagene Ausführunge
    | --- | --- |
    | „Forgejo Ordner lesen“, „Datei lesen“, „Forgejo schreiben“ | `Forgejo wissen-sync` |
    | „Erfassungen lesen“, „Entscheidungen lesen“, „Aufträge lesen“, „Quittieren“, „Ereignis senden“ | `Cockpit wissen-sync` |
-   | „Ideen lesen“, „Idee speichern“ | `Cockpit DB wissen-sync` |
+   | „Ideen lesen“, „Rückmeldung speichern“, „Idee speichern“ | `Cockpit DB wissen-sync` |
    | „Jetzt abgleichen“ | `Webhook wissen-sync` |
 
    Wird die Vorlage ein zweites Mal in dieselbe
@@ -281,8 +341,10 @@ Forgejo ihn wegen des SHA ab — auch dann wird nichts überschrieben.
 
 ## Demo
 
+**Nur für eine Demo-Instanz:** Die Zeilen lassen sich nie löschen, nur markieren.
+
 ```bash
-docker compose exec -T <pg> psql -U postgres -v ON_ERROR_STOP=1 -d <db> < demo/ideen.sql
+docker compose exec -T <postgres-dienst> psql -U postgres -v ON_ERROR_STOP=1 -d <datenbank> < demo/ideen.sql
 ```
 
 Sechs erfundene Ideen, je Stand mindestens eine. Entscheidungen bringt die Demo nicht mit (sie brauchen ein Konto); die
@@ -291,18 +353,20 @@ Stände kommen aus dem Repo-Status.
 ## Entwicklung
 
 ```bash
+docker run -d --rm --name wissen-test-pg -e POSTGRES_PASSWORD=test -p 127.0.0.1:55432:5432 postgres:16-alpine
 npm ci
-docker compose -f <kern>/docker/compose.dev.yaml up -d postgres
-TEST_DATABASE_URL=postgres://postgres:dev@localhost:5432/wissen_modul_test npm test
+TEST_DATABASE_URL=postgres://postgres:test@localhost:55432/wissen_modul_test npm test
 npm run typecheck && npm run lint && npm run secretscan
 npm run vorlage   # nach Änderungen an vorlagen/abgleich.js, vorlagen/knoten/ oder vorlagen/sql/
+docker stop wissen-test-pg
 ```
 
 Die Logik des Abgleichs liegt als reines JavaScript in `vorlagen/abgleich.js` (Tests in `test/abgleich.test.ts`), die
-SQL der Postgres-Knoten in `vorlagen/sql/` (gegen die Testdatenbank mit den Rechten von `wissen_agent` geprüft,
+SQL der Postgres-Knoten in `vorlagen/sql/` (gegen die Testdatenbank mit dem Zugang von `wissen_agent` geprüft,
 `test/speichern.test.ts`). `npm run vorlage` baut daraus `vorlagen/wissen-sync.n8n.json`; `test/vorlage.test.ts` schlägt
 fehl, wenn die eingecheckte Vorlage nicht dazu passt.
 
-Die Tests legen die Testdatenbank selbst an, migrieren sie mit den Migrationen des Kerns, legen die Rolle `cockpit` an,
-falls sie fehlt, und spielen das Manifest über `modul-einspielen` ein. Ohne `TEST_DATABASE_URL` werden die
+Die Datenbank-Tests brauchen ein **eigenes** PostgreSQL 16 mit einem Superuser: sie legen die Rollen `wissen_modul` und
+`wissen_agent` an und entfernen sie wieder, und Rollen gelten für den ganzen Server. Nicht den Dev-Stack verwenden, wenn dort
+das Modul eingerichtet ist. Installiert wird mit dem Installer des Kerns. Ohne `TEST_DATABASE_URL` werden die
 Datenbank-Tests übersprungen; das zählt nicht als grün.

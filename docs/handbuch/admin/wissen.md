@@ -18,6 +18,11 @@ Das Modul bringt drei eigene Rechte mit:
   eine Rolle „Ideen“ mit `wissen.ideen_erfassen` für alle und eine Rolle „Ideen entscheiden“ für die, die entscheiden.
 - **Betreuung**: mit der Freigabe „Lesen und entscheiden“ alle drei Rechte, mit „Lesen“ keines.
 
+## Installieren
+
+Ihr Betreuer richtet den Installer ein; installiert wird unter Verwaltung → Module (Handbuch für Betreuer). Nach einer
+Entscheidung folgen Stand, Widget und der Knopf „Ticket erzeugen“ mit dem nächsten Abgleich (höchstens rund 5 Minuten).
+
 ## Ticket erzeugen
 
 Voraussetzung ist das Modul **„Tickets“**: eingerichtet, aktiv und mit laufendem Abgleich. Ohne es fehlt nur der Knopf; schon

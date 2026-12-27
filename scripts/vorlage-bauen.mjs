@@ -234,13 +234,14 @@ export function vorlageBauen() {
       credentials: DATENBANK,
     },
     { name: 'Mit Commit?', type: 'n8n-nodes-base.if', typeVersion: 2.2, position: [2020, 100], parameters: wenn('mit-commit', '$json.forgejo !== null') },
+    // Ohne `batching` startet n8n alle Anfragen gleichzeitig; parallele Commits auf denselben Zweig können scheitern.
     {
       name: 'Forgejo schreiben',
       type: 'n8n-nodes-base.httpRequest',
       typeVersion: 4.2,
       position: [2240, 0],
       onError: 'continueRegularOutput',
-      parameters: httpPost(`={{ ${E}.forgejoUrl }}/api/v1/repos/{{ ${E}.repo }}/contents`, 'JSON.stringify($json.forgejo)', VOLL),
+      parameters: httpPost(`={{ ${E}.forgejoUrl }}/api/v1/repos/{{ ${E}.repo }}/contents`, 'JSON.stringify($json.forgejo)', { ...VOLL, batching: { batch: { batchSize: 1, batchInterval: 2000 } } }),
       credentials: FORGEJO,
     },
     // Nicht geschrieben: Ende für diese Idee, der nächste Lauf plant neu. Ob der Lauf rot endet, sagt „Schreibfehler“.

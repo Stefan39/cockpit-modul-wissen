@@ -15,6 +15,7 @@ import {
   forgejoAnfrage,
   frontmatterLesen,
   frontmatterSchreiben,
+  nurTicketsErgaenzt,
   planen,
   repoDateienAus,
   schritte,
@@ -104,6 +105,57 @@ describe('branchAnfrage: ein Commit mit allen Dateien auf einen neuen Branch', (
 
   it('gesperrt: auch keine Commits', () => {
     nichtsZuTun(planen({ ...start, schreibweg: 'gesperrt' }));
+  });
+});
+
+describe('Weg über den Branch: Nachziehen', () => {
+  const N = entscheidung('suche', 'nicht_ausgereift', 'Mehr Details.');
+  const LANG = Array.from({ length: 400 }, (_, i) => `- Notiz ${String(i)} von Hand, ohne Bezug zur Entscheidung`).join('\n');
+  const EINTRAG = `- ${N.am} · Entscheidung: nicht_ausgereift · Erika Beispiel\n  > Mehr Details.`;
+  const inhalt = (status: string, verlauf: string): string => ideeText({ title: 'Suche', status }, `Text.\n\n## Verlauf\n\n${verlauf}\n`);
+  const gespeichert = (text: string): Eingabe => {
+    const leer = eingabe({ repoDateien: [datei('ideen/suche.md', text)], schreibweg: 'branch' });
+    const danach = anwenden(leer, planen(leer));
+    return { ...danach, ideen: danach.ideen.map((z) => ({ ...z, erstellt_von_konto: 'konto-anna' })) };
+  };
+  const mitText = (vorher: Eingabe, text: string): Eingabe => ({ ...vorher, repoDateien: [datei('ideen/suche.md', text)] });
+
+  it('Entscheidung aus dem gekappten Verlauf gefallen: weder unverändert noch nach Handänderungen eine Meldung', () => {
+    let stand: Eingabe = { ...gespeichert(inhalt('immature', `${EINTRAG}\n${LANG}`)), entscheidungen: [N] };
+    expect(stand.ideen[0]?.verlauf).not.toContain('Entscheidung:');
+    const fassungen = [`${EINTRAG}\n${LANG}`, `${EINTRAG}\n${LANG}`, `${EINTRAG}\n${LANG}\n- Noch eine Notiz`, `${EINTRAG}\n- Gekürzt`, `${EINTRAG}\n- Gekürzt, Teil 2`];
+    for (const verlauf of fassungen) {
+      stand = mitText(stand, inhalt('immature', verlauf));
+      const plan = planen(stand);
+      expect(plan.ereignisse).toEqual([]);
+      stand = anwenden(stand, plan);
+    }
+  });
+
+  it('neue Entscheidung hinter einem gekappten Verlauf: genau eine Meldung', () => {
+    const vorher = { ...gespeichert(inhalt('open', LANG)), entscheidungen: [N] };
+    const { erster, zweiter } = zweimal(mitText(vorher, inhalt('immature', `${LANG}\n${EINTRAG}`)));
+    expect(erster.ereignisse.map((e) => e.rumpf.schluessel)).toEqual(['wissen.idee-zurueck']);
+    expect(zweiter.ereignisse).toEqual([]);
+  });
+
+  it.each([
+    ['ohne Frontmatter', 'Text.\n'],
+    ['Feld fehlt', '---\ntitle: A\n---\n\nText.\n'],
+    ['Feld fehlt, CRLF', '---\r\ntitle: A\r\n---\r\n\r\nText.\r\n'],
+    ...[
+      'tickets:', 'tickets: # offen', 'tickets: null', 'tickets: ~', 'tickets: ~ # offen', 'tickets: []', 'tickets: [ ]', 'tickets: [] # siehe [x]',
+      'tickets: [ABC-1]', 'tickets: [ABC-1, ABC-2]', 'tickets: [ ABC-1 ]', 'tickets: [ABC-1,]', 'tickets: ["ABC-1"] # alt', "tickets: ['ABC-1']",
+      'tickets: ABC-1', 'tickets: ABC-1, ABC-2', 'tickets: ABC-1 # alt', 'tickets: "ABC-1"', "tickets: 'ABC-1'", 'tickets: "ABC-1, ABC-2"',
+      'tickets:\n  - ABC-1', 'tickets:\n- ABC-1', 'tickets:\n  - "ABC-1" # alt\n  # Kommentar',
+    ].map((feld) => [feld, `---\ntitle: A\n${feld}\nstatus: open\n---\n\nText.\n`]),
+  ])('nurTicketsErgaenzt erkennt, was ticketsEintragen schreibt: %s', (_, davor) => {
+    for (const schluessel of [['DEF-7'], ['DEF-7', 'DEF-8']]) {
+      const danach = ticketsEintragen(davor, schluessel)?.inhalt ?? '';
+      expect(danach).toContain('DEF-7');
+      expect(nurTicketsErgaenzt(danach, schluessel, blobSha(davor))).toBe(true);
+      expect(nurTicketsErgaenzt(danach.replace('Text.', 'Von Hand.'), schluessel, blobSha(davor))).toBe(false);
+    }
   });
 });
 

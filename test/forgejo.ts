@@ -2,6 +2,10 @@
  * Ein nachgestelltes Forgejo mit den Aufrufen der Vorlage; Dateien und Branches liegen im Speicher. Die Fehlercodes sind die
  * von Forgejo: 404 Zweig fehlt, 409 SHA passt nicht, 422 Branch oder Datei gibt es schon. Kein Testfall.
  */
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { base64NachText, blobSha, textNachBase64 } from '../vorlagen/abgleich.js';
 import type { Anfrage, Antwort } from './n8n.js';
 
@@ -46,20 +50,43 @@ export function forgejo(dateien: Map<string, string>, anfrage: Anfrage, zweige: 
     return name === HAUPTZWEIG || zweige.has(name) ? antwort({ name, commit: { id: 'c'.repeat(40), timestamp: '2026-12-24T09:00:00Z' } }) : antwort({}, 404);
   }
   if (pfad.endsWith('/contents/ideen')) return antwort([...dateien.keys()].map((path) => ({ type: 'file', path })));
-  const path = pfad.slice(pfad.indexOf('/contents/') + '/contents/'.length);
-  const inhalt = dateien.get(path);
-  return inhalt === undefined ? antwort({}, 404) : antwort({ type: 'file', path, sha: blobSha(inhalt), content: textNachBase64(inhalt) });
+  const datei = pfad.slice(pfad.indexOf('/contents/') + '/contents/'.length);
+  const inhalt = dateien.get(datei);
+  return inhalt === undefined ? antwort({}, 404) : antwort({ type: 'file', path: datei, sha: blobSha(inhalt), content: textNachBase64(inhalt) });
+}
+
+/** Führt eine Datei zusammen wie `git merge`; `undefined` = Konflikt. */
+function zusammenfuehren(haupt: string | undefined, basis: string | undefined, zweig: string): string | undefined {
+  if (haupt === basis) return zweig;
+  if (haupt === undefined || basis === undefined) return undefined;
+  const ordner = mkdtempSync(path.join(tmpdir(), 'wissen-merge-'));
+  try {
+    const namen = [haupt, basis, zweig].map((inhalt, i) => {
+      const name = path.join(ordner, String(i));
+      writeFileSync(name, inhalt);
+      return name;
+    });
+    return execFileSync('git', ['merge-file', '-p', ...namen], { stdio: ['ignore', 'pipe', 'ignore'] }).toString('utf8');
+  } catch (fehler) {
+    // Der Exit-Code ist die Zahl der Konflikte, ab 128 ein Fehler von git.
+    const { status } = fehler as { status?: number | null };
+    if (typeof status === 'number' && status > 0 && status < 128) return undefined;
+    throw fehler;
+  } finally {
+    rmSync(ordner, { recursive: true });
+  }
 }
 
 /**
- * Was der Prüfworkflow tut: den Branch auf den Hauptzweig übernehmen und löschen. Hat jemand dieselbe Datei inzwischen auf dem
- * Hauptzweig geändert, lehnt er ab, und der Branch bleibt stehen.
+ * Was der Prüfworkflow tut: den Branch auf den Hauptzweig übernehmen und löschen. Änderungen an verschiedenen Stellen derselben
+ * Datei führt er zusammen; bei einem Konflikt lehnt er ab, und der Branch bleibt stehen.
  */
 export function uebernehmenUndLoeschen(dateien: Map<string, string>, zweige: Zweige, name: string): boolean {
   const zweig = zweige.get(name);
   if (zweig === undefined) throw new Error(`Branch ${name} fehlt`);
-  if ([...zweig.geaendert.keys()].some((path) => dateien.get(path) !== zweig.basis.get(path))) return false;
-  for (const [path, inhalt] of zweig.geaendert) dateien.set(path, inhalt);
+  const neu = [...zweig.geaendert].map(([name, inhalt]) => [name, zusammenfuehren(dateien.get(name), zweig.basis.get(name), inhalt)] as const);
+  if (neu.some(([, inhalt]) => inhalt === undefined)) return false;
+  for (const [name, inhalt] of neu) dateien.set(name, inhalt ?? '');
   zweige.delete(name);
   return true;
 }

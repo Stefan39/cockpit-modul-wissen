@@ -261,7 +261,7 @@ Was wohin geht:
 | Datei im Repo gelöscht | Zeile markiert (`geloescht_am`, `geloescht_von = wissen-sync`), nie gelöscht |
 
 Status im Repo englisch, im Cockpit deutsch. Gelesen wird in beiden Formaten dasselbe, geschrieben je Format (Einstellung
-`format` im Knoten „Einstellungen“; ohne sie oder mit einem anderen Wert gilt `standard`):
+`format` im Knoten „Einstellungen“; fehlt sie oder ist sie leer, gilt `standard`, bei einem anderen Wert bricht der Lauf ab):
 
 | Cockpit | gelesen aus | `standard` schreibt | `wissensbasis` schreibt |
 | --- | --- | --- | --- |
@@ -319,6 +319,9 @@ gemeldet. Eine Erfassung, deren Datei schon auf dem Hauptzweig liegt, wird immer
   **den Branch löschen**. Der nächste Lauf schreibt alles neu, das noch aussteht. Verloren geht nichts; bis dahin warten
   auch die übrigen Änderungen. Liegt es an derselben Datei, die jemand auf dem Hauptzweig geändert hat, gilt nach dem Löschen
   die normale Regel unter „Konflikte“.
+- **Ändert jemand eine Datei von Hand, während ihre Entscheidung auf dem Branch wartet,** meldet der Agent den Konflikt sofort, auch
+  wenn der Prüfworkflow beides danach sauber zusammenführt. In dem Fall ist nichts zu tun: der nächste Lauf übernimmt die
+  Datei und leert `konflikt`.
 - **Vor einem Wechsel zu `direkt`** warten, bis der Branch weg ist und ein Lauf danach durch ist. Sonst schreibt der Agent dieselbe
   Änderung ein zweites Mal, und der Branch lässt sich nicht mehr übernehmen. `aus` geht jederzeit; ein stehender Branch wird davon
   nicht angehalten.
@@ -333,6 +336,12 @@ in „Schreiben gestört“ mit dem Status:
 | 403 | kein Schreibrecht, Hauptzweig geschützt, oder ein Hook auf dem Server lehnt den Inhalt ab (etwa etwas, das wie ein Geheimnis aussieht) |
 | 404 | `repo` oder `zweig` falsch, oder das Token sieht das Repo nicht |
 | 500, keine Antwort | Forgejo gestört |
+
+Im direkten Weg schickt der Agent die Commits mit zwei Sekunden Abstand. Braucht Forgejo für einen länger, können sich selten zwei
+überschneiden: der Lauf endet rot (403 oder 500), der nächste holt das Fehlende nach.
+
+Scheitert im selben Lauf auch „Idee speichern“, endet er schon in „Speichern gestört“, und der Status des Schreibens fehlt in der
+Meldung. Er steht dann nur in der Ausgabe von „Forgejo schreiben“.
 
 Den genauen Grund zeigt die Ausgabe des Knotens „Forgejo schreiben“ in der Ausführung. Lässt sich im Weg `branch` nicht klären, ob
 der Branch noch steht (Antwort weder 200 noch 404), endet der Lauf mit „Branch lesen (HTTP …)“, bevor er etwas schreibt.

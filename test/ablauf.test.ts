@@ -579,6 +579,24 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
       expect(dateien.get('ideen/suche.md')).toMatch(/Von Hand geändert\.[\s\S]*Entscheidung: geplant/);
     });
 
+    it('branch: Text von Hand geändert und der Branch sauber zusammengeführt: eine Konfliktmeldung, die sich selbst auflöst', async () => {
+      const lang = OFFEN.replace('Text.', 'Erster Absatz.\n\nMitte.\n\nLetzter Absatz.');
+      dateien.set('ideen/suche.md', lang);
+      await lauf(ueberBranch);
+      gilt({ wert: 'geplant' });
+      await lauf(ueberBranch);
+      dateien.set('ideen/suche.md', lang.replace('Erster Absatz.', 'Von Hand geändert.'));
+      await lauf(ueberBranch);
+      expect(await zeile()).toMatchObject({ konflikt: expect.any(String) as string });
+      expect(uebernehmen()).toBe(true);
+      await lauf(ueberBranch);
+      expect(dateien.get('ideen/suche.md')).toMatch(/\nstatus: planned\n[\s\S]*Von Hand geändert\.\n\nMitte\.\n\nLetzter Absatz\.\n[\s\S]*Entscheidung: geplant/);
+      expect(await zeile()).toMatchObject({ status: 'geplant', entscheidung: 'geplant', konflikt: null });
+      expect((await pool.query<{ beschreibung: string }>("SELECT beschreibung FROM wissen.idee WHERE id = 'suche'")).rows[0]?.beschreibung).toContain('Von Hand geändert.');
+      expect(gemeldet()).toEqual(['wissen.konflikt']);
+      await nichtsMehr();
+    });
+
     it('branch: abgelehnt und gelöscht, der nächste Lauf schreibt neu', async () => {
       gilt({ wert: 'geplant' });
       await lauf(ueberBranch);
@@ -668,6 +686,7 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
 
     it.each([
       [{ schreiben: 'Branch' }, /Einstellung „schreiben“/],
+      [{ format: 'Wissensbasis' }, /Einstellung „format“/],
       [{ schreiben: 'branch', schreibBranch: '' }, /Einstellung „schreibBranch“/],
       [{ schreiben: 'branch', schreibBranch: 'main' }, /Einstellung „schreibBranch“/],
     ])('Einstellungen %j: der Lauf bricht mit klarer Meldung ab, nichts geschrieben', async (werte, meldung) => {

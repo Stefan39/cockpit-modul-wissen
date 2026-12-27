@@ -15,6 +15,16 @@ import { branchAnfrage, forgejoAnfrage, planen, repoDateienAus, schritte, upsert
 const LEER = { idee: null, commit: null, upsert: null, quittung: null, ereignisse: [], rueckmeldung: null };
 
 /**
+ * @param {unknown} wert fehlt in älteren Einstellungen
+ * @returns {import('../abgleich.js').Format}
+ */
+function formatAus(wert) {
+  if (wert === undefined || wert === null || wert === '') return 'standard';
+  if (wert === 'standard' || wert === 'wissensbasis') return wert;
+  throw new Error('wissen-sync gestört: Einstellung „format“ muss standard oder wissensbasis sein, nichts geschrieben');
+}
+
+/**
  * Der Schreibweg für diesen Lauf aus den Einstellungen und, im Weg `branch`, der Antwort auf die Abfrage des Branches.
  * @param {Record<string, unknown>} einstellungen
  * @returns {import('../abgleich.js').Schreibweg}
@@ -35,6 +45,7 @@ function schreibwegAus(einstellungen) {
 
 export function knoten() {
   const einstellungen = $('Einstellungen').first().json;
+  const format = formatAus(einstellungen.format);
   const schreibweg = schreibwegAus(einstellungen);
   const ideen = /** @type {IdeeZeile[]} */ (/** @type {unknown} */ ($('Ideen lesen').all().map((i) => i.json).filter((z) => typeof z.id === 'string')));
   const lebende = ideen.filter((z) => z.geloescht_am === null || z.geloescht_am === undefined).length;
@@ -52,7 +63,6 @@ export function knoten() {
   const antwort = $('Aufträge lesen').first().json;
   const body = /** @type {{ auftraege?: Auftrag[] }} */ (antwort.body ?? {});
   const auftraege = antwort.statusCode === 200 && Array.isArray(body.auftraege) ? body.auftraege : [];
-  const format = einstellungen.format === 'wissensbasis' ? 'wissensbasis' : 'standard';
   const plan = planen({ repoDateien, ideen, erfassungen, entscheidungen, auftraege, format, schreibweg, jetzt: new Date().toISOString() });
   // Sichtbar in der Ausführung bzw. im Log von n8n: nur Pfad und Grund, keine Inhalte.
   for (const hinweis of plan.hinweise) console.log(`wissen-sync: ${hinweis}`); // eslint-disable-line no-console

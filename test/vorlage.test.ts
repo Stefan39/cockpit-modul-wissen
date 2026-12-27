@@ -134,6 +134,10 @@ describe('Vorlage wissen-sync', () => {
     }
   });
 
+  it('schreibt nacheinander: ein Commit je Anfrage, zwei Sekunden Abstand', () => {
+    expect(knoten('Forgejo schreiben').parameters.options).toMatchObject({ batching: { batch: { batchSize: 1, batchInterval: 2000 } } });
+  });
+
   it('jede Verbindung zeigt auf einen vorhandenen Knoten, jeder Knoten außer den Auslösern hat einen Vorgänger', () => {
     const namen = new Set(workflow.nodes.map((n) => n.name));
     const ziele = new Set<string>();
@@ -183,7 +187,8 @@ describe('Vorlage wissen-sync', () => {
 
     it.each([
       ['wissensbasis', 'unsortiert'],
-      ['anderes', 'technik'],
+      ['standard', 'technik'],
+      ['', 'technik'],
       [undefined, 'technik'],
     ])('Plan: Einstellung format %s', (format, area) => {
       const [schritt] = ausfuehren('Plan', {

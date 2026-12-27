@@ -791,22 +791,23 @@ export function ticketsEintragen(inhalt, schluessel) {
 
 /**
  * Ob sich eine Datei vom Stand `sha` nur durch Schlüssel unterscheidet, die `ticketsEintragen` ergänzt hat: ohne die letzten
- * Schlüssel muss genau der Blob von damals herauskommen.
+ * Schlüssel muss genau der Blob von damals herauskommen. Eine Schreibweise, die hier fehlt (etwa mehrere Leerzeichen), gilt
+ * als Änderung von Hand.
  * @param {string} inhalt
  * @param {string[]} schluessel
  * @param {string | null} sha
  */
-function nurTicketsErgaenzt(inhalt, schluessel, sha) {
+export function nurTicketsErgaenzt(inhalt, schluessel, sha) {
   return schluessel.some((_, i) => {
     const neu = schluessel.slice(i);
     const liste = neu.join(', ');
-    const feld = `tickets: [${liste}]`;
+    // Kopfzeile: was vor den neuen Schlüsseln stand (`bestand`) und der Kommentar dahinter, in jeder üblichen Schreibweise.
+    const [zeile = '', bestand = '', rest = ''] = new RegExp(`^tickets: \\[(.*?)(?:, )?${liste}\\](.*)$`, 'm').exec(inhalt) ?? [];
+    const werte = bestand === '' ? ['', ' []', ' [ ]', ' null', ' ~'] : [`[${bestand}]`, `[${bestand} ]`, `[${bestand},]`, bestand, `"${bestand}"`, `'${bestand}'`].map((w) => ` ${w}`);
     return [
+      ...(zeile === '' ? [] : werte.map((wert) => inhalt.replace(zeile, () => `tickets:${wert}${rest}`))),
       inhalt.replace(new RegExp(`^---(\r\n|\r|\n)tickets: \\[${liste}\\]\\1---\\1`), ''),
       inhalt.replace(new RegExp(`^tickets: \\[${liste}\\](\r\n|\r|\n)`, 'm'), ''),
-      inhalt.replace(feld, 'tickets: []'),
-      inhalt.replace(feld, 'tickets:'),
-      inhalt.replace(`, ${liste}]`, ']'),
       inhalt.replace(new RegExp(`^[ \\t]*- (${neu.join('|')})(\r\n|\r|\n)`, 'gm'), ''),
     ].some((davor) => blobSha(davor) === sha);
   });
@@ -1031,7 +1032,13 @@ function neuEntschieden(alt, verlauf, e) {
   const istE = (eintrag) => eintrag?.am === e.am && eintrag.wert === e.wert;
   const [davor, zuletzt, letzte] = [-3, -2, -1].map((i) => entscheidungsEintraege(verlauf).at(i));
   const giltWieder = zuletzt?.wert === null && davor !== undefined && davor.wert !== null && davor.am > e.am;
-  return istE(letzte) && !istE(letzteEntscheidung(alt?.verlauf ?? null)) && !giltWieder;
+  if (!istE(letzte) || giltWieder) return false;
+  const bisher = alt?.verlauf ?? null;
+  const gespeichert = letzteEntscheidung(bisher);
+  if (gespeichert !== null || !bisher?.startsWith('…')) return !istE(gespeichert);
+  // Gekappt und kein Eintrag mehr zu sehen: neu ist sie nur, wenn die Zeile genau den Verlauf davor trägt.
+  const text = `\n${verlauf ?? ''}`;
+  return kappen(text.slice(0, text.lastIndexOf(`\n- ${e.am} · Entscheidung: ${e.wert}`))) === bisher.trimEnd();
 }
 
 /**
@@ -1417,7 +1424,7 @@ export function planen(eingabe) {
       plan.upserts.push({ ...ausRepo, ...(still ? { still } : {}) });
     }
     // Im direkten Weg meldet schon der Lauf, der die Entscheidung schreibt.
-    if (schreibweg !== 'direkt' && e?.wert === 'nicht_ausgereift' && neuEntschieden(alt, verlauf, e)) zurueckMelden();
+    if (schreibweg !== 'direkt' && !unveraendert && e?.wert === 'nicht_ausgereift' && neuEntschieden(alt, verlauf, e)) zurueckMelden();
     // Ohne Zeile wurde nie gemeldet (erst speichern, dann melden). Eine Erfassung aus dem Cockpit, deren Speichern scheiterte,
     // wird hier nachgeholt, auch im ersten Lauf.
     if (alt === undefined && ausRepo.status === 'offen' && (!ersterLauf || kontoNachPfad.has(d.pfad))) {

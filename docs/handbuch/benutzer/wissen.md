@@ -20,7 +20,7 @@ sich nach **Stand** und **Bereich** filtern: Werte wählen, **Filtern**; **Filte
 Verworfene und erledigte Ideen verschwinden 90 Tage nach ihrer letzten Änderung aus der Liste; im Repo bleiben sie. Hat eine
 Idee eine Entscheidung, steht neben ihr die Marke „Geplant · Vorname“ (oder das Wort der jeweiligen Entscheidung).
 
-Auf der Detailseite stehen Beschreibung, Verlauf aus dem Repo, die Datei im Repo und die Entscheidungen mit Person, Zeit und
+Auf der Detailseite stehen Beschreibung, Verlauf aus dem Repo, die Tickets und die Datei im Repo und die Entscheidungen mit Person, Zeit und
 Begründung, auch zurückgenommene. Beschreibung und Verlauf sind Text von außen: Links darin sind nicht anklickbar.
 
 **Nach einer Entscheidung** zeigt die Detailseite sie sofort, ebenso die Marke in der Liste und „Freigaben“. Stand und Farbe in
@@ -69,6 +69,8 @@ Ticket. Spätere Änderungen an der Idee ändern das Ticket nicht.
 - **Zurückziehen** geht, solange der Auftrag noch nicht angenommen ist. Danach ist er auch erneut möglich. Nach der Annahme
   lässt er sich nicht mehr zurückziehen; das Ticket schließen Sie dann im Ticketsystem.
 - Je Idee gibt es ein Ticket: ist es erzeugt, bleibt der Knopf weg.
+- Unter **Tickets im Repo** stehen die Schlüssel, die in der Datei der Idee eingetragen sind, auch von Hand. Stehen dort schon
+  welche, brauchen Sie kein neues Ticket.
 
 ## Wer was sieht
 

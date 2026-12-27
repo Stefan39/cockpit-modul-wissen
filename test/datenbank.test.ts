@@ -12,6 +12,7 @@ import type { SitzungLesen } from '@stefan39/cockpit/auth/zwei-faktor-tor';
 import { cliAusfuehren } from '@stefan39/cockpit/cli/befehle';
 import { buildApp } from '@stefan39/cockpit/server/app';
 import { testDatenbankUrl } from '@stefan39/cockpit/testen/testdatenbank';
+import { seite } from './cockpit.js';
 import { DEMO_DATEI, idee, ideenLeeren, KONTO, kontoAnlegen } from './hilfen.js';
 import { instanzAnlegen, type Instanz } from './instanz.js';
 import { paketLesen } from './paket.js';
@@ -174,6 +175,18 @@ describe.skipIf(!testDatenbankUrl)('Modul „Wissen“ (echte Datenbank)', () =>
     });
   });
 
+  describe('Spalte „tickets“', () => {
+    it('zeigt die Schlüssel aus der Datei auf der Detailseite, der Link bleibt eine eigene Spalte', async () => {
+      await idee(pool, 'a-mit', { tickets: 'JAC-1071, COPI-266', ticketUrl: 'https://beispiel.atlassian.net/browse/ABC-7' });
+      const gelesen = await pool.query('SELECT ticket, tickets FROM wissen.v_modul_wissen_idee');
+      expect(gelesen.rows).toEqual([{ ticket: 'https://beispiel.atlassian.net/browse/ABC-7', tickets: 'JAC-1071, COPI-266' }]);
+      const { html } = await seite(instanz, '/module/wissen/a-mit');
+      expect(html).toMatch(/Tickets im Repo[\s\S]{0,300}JAC-1071, COPI-266/);
+      expect(html).toContain('href="https://beispiel.atlassian.net/browse/ABC-7"');
+      expect((await seite(instanz, '/module/wissen')).html).not.toContain('JAC-1071');
+    });
+  });
+
   describe('Widget „Ideen warten auf Entscheidung“', () => {
     it('zählt nur Ideen ohne geltende Entscheidung, ohne gelöschte', async () => {
       await idee(pool, 'a-offen', { vor: '3 days' });
@@ -212,6 +225,16 @@ describe.skipIf(!testDatenbankUrl)('Modul „Wissen“ (echte Datenbank)', () =>
       ).rejects.toThrow(/idee_loeschmarke_vollstaendig/);
     });
 
+    it('Meldungen werden nie gelöscht; Schlüssel eindeutig, Rumpf ein Objekt', async () => {
+      const anlegen = (schluessel: string, rumpf: string) => pool.query('INSERT INTO wissen.meldung (schluessel, rumpf) VALUES ($1, $2)', [schluessel, rumpf]);
+      await anlegen('idee-neu:a', '{}');
+      await expect(pool.query('DELETE FROM wissen.meldung')).rejects.toThrow(/nie_loeschen/);
+      await expect(anlegen('idee-neu:a', '{}')).rejects.toThrow(/meldung_schluessel_key/);
+      await expect(anlegen('idee-neu:b', '[]')).rejects.toThrow(/meldung_rumpf_objekt/);
+      await expect(anlegen('', '{}')).rejects.toThrow(/meldung_schluessel_laenge/);
+      await expect(pool.query("INSERT INTO wissen.idee (id, pfad, titel, tickets) VALUES ('t', 'ideen/t.md', 'T', repeat('x', 501))")).rejects.toThrow(/idee_tickets_laenge/);
+    });
+
     it('lehnt halbe oder unbekannte Entscheidungen und Links ohne https ab', async () => {
       await idee(pool, 'a');
       await expect(pool.query("UPDATE wissen.idee SET entscheidung = 'geplant'")).rejects.toThrow(/idee_entscheidung_vollstaendig/);
@@ -232,7 +255,7 @@ describe.skipIf(!testDatenbankUrl)('Modul „Wissen“ (echte Datenbank)', () =>
   });
 
   describe('Seiten des Kerns', () => {
-    async function seite(rolle: Rolle, url: string): Promise<{ status: number; html: string }> {
+    async function seiteAls(rolle: Rolle, url: string): Promise<{ status: number; html: string }> {
       const zugang: Zugang = { angemeldet: true, rolle, zweiterFaktorAktiv: true, benutzerId: KONTO };
       const app = buildApp({ nodeEnv: 'test' }, { pool, leser: instanz.leser, jetzt: () => new Date(), sitzungLesen: MIT_FAKTOR, zugangLesen: () => Promise.resolve(zugang) });
       try {
@@ -249,7 +272,7 @@ describe.skipIf(!testDatenbankUrl)('Modul „Wissen“ (echte Datenbank)', () =>
     });
 
     it('der Betriebs-Admin sieht die Liste mit Knopf „Idee erfassen“, alles maskiert', async () => {
-      const { status, html } = await seite('betriebs_admin', '/module/wissen');
+      const { status, html } = await seiteAls('betriebs_admin', '/module/wissen');
       expect(status).toBe(200);
       expect(html).toContain('Suche &lt;b&gt;besser&lt;/b&gt; machen');
       expect(html).not.toContain('<b>besser</b>');
@@ -257,7 +280,7 @@ describe.skipIf(!testDatenbankUrl)('Modul „Wissen“ (echte Datenbank)', () =>
     });
 
     it('die Detailseite zeigt Stand, Beschreibung und die Entscheidungskarte mit drei Optionen', async () => {
-      const { status, html } = await seite('betriebs_admin', '/module/wissen/a-offen');
+      const { status, html } = await seiteAls('betriebs_admin', '/module/wissen/a-offen');
       expect(status).toBe(200);
       expect(html).toContain('Nicht ausgereift – zur Überarbeitung');
       expect(html).toContain('Verwerfen');
@@ -267,23 +290,23 @@ describe.skipIf(!testDatenbankUrl)('Modul „Wissen“ (echte Datenbank)', () =>
 
     it('die Liste filtert nach Stand und Bereich', async () => {
       await idee(pool, 'b-geplant', { titel: 'Geplante Sache', status: 'geplant', bereich: 'betrieb' });
-      const nachStand = await seite('betriebs_admin', '/module/wissen?f_stand=Geplant');
+      const nachStand = await seiteAls('betriebs_admin', '/module/wissen?f_stand=Geplant');
       expect(nachStand.html).toContain('Filtern');
       expect(nachStand.html).toContain('Geplante Sache');
       expect(nachStand.html).not.toContain('Suche &lt;b&gt;');
-      const nachBereich = await seite('betriebs_admin', '/module/wissen?f_bereich=Technik');
+      const nachBereich = await seiteAls('betriebs_admin', '/module/wissen?f_bereich=Technik');
       expect(nachBereich.html).toContain('Suche &lt;b&gt;');
       expect(nachBereich.html).not.toContain('Geplante Sache');
     });
 
     it('„Ticket erzeugen“ steht nur an geplanten Ideen, solange das Modul Tickets die Fähigkeit anbietet', async () => {
       await idee(pool, 'b-geplant', { status: 'geplant' });
-      expect((await seite('betriebs_admin', '/module/wissen/b-geplant')).html).not.toContain('Ticket erzeugen');
+      expect((await seiteAls('betriebs_admin', '/module/wissen/b-geplant')).html).not.toContain('Ticket erzeugen');
       await ticketsModulEinspielen();
       try {
-        expect((await seite('betriebs_admin', '/module/wissen/b-geplant')).html).toContain('Ticket erzeugen');
-        expect((await seite('betriebs_admin', '/module/wissen/a-offen')).html).not.toContain('Ticket erzeugen');
-        expect((await seite('betrieb_mitarbeiter', '/module/wissen/b-geplant')).html).not.toContain('Ticket erzeugen');
+        expect((await seiteAls('betriebs_admin', '/module/wissen/b-geplant')).html).toContain('Ticket erzeugen');
+        expect((await seiteAls('betriebs_admin', '/module/wissen/a-offen')).html).not.toContain('Ticket erzeugen');
+        expect((await seiteAls('betrieb_mitarbeiter', '/module/wissen/b-geplant')).html).not.toContain('Ticket erzeugen');
       } finally {
         await pool.query("UPDATE cockpit.modul SET aktiv = false, aktiv_seit = NULL WHERE kennung = 'tickets' AND aktiv");
       }
@@ -291,17 +314,17 @@ describe.skipIf(!testDatenbankUrl)('Modul „Wissen“ (echte Datenbank)', () =>
 
     it('die Detailseite verlinkt das übertragene Ticket in neuem Tab', async () => {
       await idee(pool, 'b-geplant', { status: 'geplant', ticketUrl: 'https://beispiel.atlassian.net/browse/ABC-9' });
-      const { html } = await seite('betriebs_admin', '/module/wissen/b-geplant');
+      const { html } = await seiteAls('betriebs_admin', '/module/wissen/b-geplant');
       expect(html).toContain('href="https://beispiel.atlassian.net/browse/ABC-9"');
       expect(html).toContain('noopener noreferrer');
     });
 
     it('ein Mitarbeiter ohne eigene Rolle sieht die Ideen, aber weder Erfassen noch Entscheiden', async () => {
-      const liste = await seite('betrieb_mitarbeiter', '/module/wissen');
+      const liste = await seiteAls('betrieb_mitarbeiter', '/module/wissen');
       expect(liste.status).toBe(200);
       expect(liste.html).toContain('Suche &lt;b&gt;besser&lt;/b&gt; machen');
       expect(liste.html).not.toContain('Idee erfassen');
-      const detail = await seite('betrieb_mitarbeiter', '/module/wissen/a-offen');
+      const detail = await seiteAls('betrieb_mitarbeiter', '/module/wissen/a-offen');
       expect(detail.status).toBe(200);
       expect(detail.html).not.toContain('Nicht ausgereift – zur Überarbeitung');
     });
@@ -312,6 +335,7 @@ describe.skipIf(!testDatenbankUrl)('Modul „Wissen“ (echte Datenbank)', () =>
       await pool.query(readFileSync(DEMO_DATEI, 'utf8'));
       const stände = (await zeilen()).map((zeile) => zeile.stand);
       expect(stände.length).toBeGreaterThanOrEqual(5);
+      expect((await pool.query('SELECT 1 FROM wissen.v_modul_wissen_idee WHERE tickets IS NOT NULL')).rowCount).toBeGreaterThan(0);
       expect(new Set(stände)).toEqual(new Set(['Offen', 'Nicht ausgereift', 'Geplant', 'Verworfen', 'Erledigt']));
     });
   });

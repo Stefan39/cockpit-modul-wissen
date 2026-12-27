@@ -13,8 +13,9 @@ export const antwort = (body: unknown, statusCode = 200): Antwort => ({ statusCo
 
 const HAUPTZWEIG = 'main';
 
-/** Ein Branch: der Stand des Hauptzweigs beim Anlegen und die Dateien, die der Branch ändert. */
+/** Ein Branch: sein letzter Commit, der Stand des Hauptzweigs beim Anlegen und die Dateien, die der Branch ändert. */
 interface Zweig {
+  readonly commit: { readonly id: string; readonly timestamp: string };
   readonly basis: ReadonlyMap<string, string>;
   readonly geaendert: ReadonlyMap<string, string>;
 }
@@ -36,7 +37,7 @@ function schreiben(dateien: Map<string, string>, zweige: Zweige, anfrage: Anfrag
   }
   const geaendert = new Map(rumpf.files.map((d) => [d.path, base64NachText(d.content)]));
   if (rumpf.new_branch === undefined) for (const [path, inhalt] of geaendert) dateien.set(path, inhalt);
-  else zweige.set(rumpf.new_branch, { basis: new Map(dateien), geaendert });
+  else zweige.set(rumpf.new_branch, { commit: { id: blobSha(anfrage.rumpf ?? ''), timestamp: new Date().toISOString() }, basis: new Map(dateien), geaendert });
   return antwort({}, 201);
 }
 
@@ -47,7 +48,8 @@ export function forgejo(dateien: Map<string, string>, anfrage: Anfrage, zweige: 
   const zweig = /\/branches\/(.+)$/.exec(pfad)?.[1];
   if (zweig !== undefined) {
     const name = decodeURIComponent(zweig);
-    return name === HAUPTZWEIG || zweige.has(name) ? antwort({ name, commit: { id: 'c'.repeat(40), timestamp: '2026-12-24T09:00:00Z' } }) : antwort({}, 404);
+    const commit = zweige.get(name)?.commit;
+    return commit === undefined ? antwort({}, 404) : antwort({ name, commit });
   }
   if (pfad.endsWith('/contents/ideen')) return antwort([...dateien.keys()].map((path) => ({ type: 'file', path })));
   const datei = pfad.slice(pfad.indexOf('/contents/') + '/contents/'.length);

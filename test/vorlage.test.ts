@@ -4,7 +4,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { base64NachText, blobSha, textNachBase64 } from '../vorlagen/abgleich.js';
+import { base64NachText, blobSha, textNachBase64, upsertParameter } from '../vorlagen/abgleich.js';
 import { codeEinbetten, VORLAGE_DATEI, vorlageBauen } from '../scripts/vorlage-bauen.mjs';
 
 interface Knoten {
@@ -129,7 +129,9 @@ describe('Vorlage wissen-sync', () => {
     // Base64 statt JSON: n8n zerlegt den Parameter nicht an Kommas.
     expect((knoten('Idee speichern').parameters.options as Record<string, unknown>).queryReplacement).toBe("={{ $('Plan').item.json.upsert_base64 }}");
     expect(knoten('Idee speichern').parameters.query).toContain("convert_from(decode($1, 'base64'), 'UTF8')::jsonb");
-    for (const name of ['Erfassungen lesen', 'Entscheidungen lesen', 'Aufträge lesen']) {
+    expect(knoten('Meldungen lesen').parameters.query).toBe(readFileSync('vorlagen/sql/meldungen-lesen.sql', 'utf8'));
+    expect(knoten('Ergebnis festhalten').parameters.query).toBe(readFileSync('vorlagen/sql/meldung-festhalten.sql', 'utf8'));
+    for (const name of ['Erfassungen lesen', 'Entscheidungen lesen', 'Aufträge lesen', 'Meldungen lesen']) {
       expect(knoten(name).executeOnce).toBe(true);
     }
   });
@@ -180,9 +182,12 @@ describe('Vorlage wissen-sync', () => {
       ]);
       expect(ergebnis[0]?.json.forgejo).toMatchObject({ branch: 'main', files: [{ operation: 'create', path: 'ideen/neu.md' }] });
       expect(ergebnis[1]?.json.forgejo).toBeNull();
-      for (const schritt of ergebnis) {
-        expect(JSON.parse(base64NachText(String(schritt.json.upsert_base64)))).toEqual(schritt.json.upsert);
-      }
+      const gespeichert = ergebnis.map((schritt) => JSON.parse(base64NachText(String(schritt.json.upsert_base64))) as unknown);
+      // Die Meldung reist mit der Idee: eine Anweisung speichert beides.
+      expect(gespeichert).toEqual([
+        { ...(ergebnis[0]?.json.upsert as object), meldungen: [{ schluessel: 'idee-neu:neu', rumpf: { schluessel: 'wissen.idee-neu', daten: { titel: 'Neu', idee: 'neu' } } }] },
+        ergebnis[1]?.json.upsert,
+      ]);
     });
 
     it.each([
@@ -262,17 +267,27 @@ describe('Vorlage wissen-sync', () => {
       }
     });
 
-    it('Ereignisse aufteilen: ein Item je Ereignis, gepaart mit seinem Schritt', () => {
-      const plan = [
-        { idee: 'a', ereignisse: [{ schluessel: 'wissen.idee-neu', daten: { titel: 'A', idee: 'a' } }] },
-        { idee: 'b', ereignisse: [] },
-        { idee: 'c', ereignisse: [{ schluessel: 'wissen.konflikt', daten: { titel: 'C', idee: 'c' } }] },
-      ];
-      const ergebnis = ausfuehren('Ereignisse aufteilen', { Plan: plan }, [{}, {}, {}]);
-      expect(ergebnis).toEqual([
-        { json: { rumpf: { schluessel: 'wissen.idee-neu', daten: { titel: 'A', idee: 'a' } } }, pairedItem: { item: 0 } },
-        { json: { rumpf: { schluessel: 'wissen.konflikt', daten: { titel: 'C', idee: 'c' } } }, pairedItem: { item: 2 } },
-      ]);
+    it('Ereignisse aufteilen: ein Item je offener Meldung; liegengebliebene nur als Hinweis', () => {
+      const protokoll = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      try {
+        const rumpf = { schluessel: 'wissen.idee-neu', daten: { titel: 'A', idee: 'a' } };
+        expect(ausfuehren('Ereignisse aufteilen', {}, [{ offen: [{ id: 3, rumpf }, { id: 5, rumpf }], liegengeblieben: [] }])).toEqual([
+          { json: { id: 3, rumpf }, pairedItem: { item: 0 } },
+          { json: { id: 5, rumpf }, pairedItem: { item: 0 } },
+        ]);
+        expect(protokoll).not.toHaveBeenCalled();
+        expect(ausfuehren('Ereignisse aufteilen', {}, [{ offen: [], liegengeblieben: ['idee-neu:a', 'idee-neu:b'] }])).toEqual([]);
+        expect(protokoll.mock.calls).toEqual([['wissen-sync: 2 Meldungen nach 10 Versuchen nicht mehr gesendet: idee-neu:a, idee-neu:b']]);
+      } finally {
+        protokoll.mockRestore();
+      }
+    });
+
+    it('upsertParameter: ohne Idee nur die Meldungen, ohne beides null', () => {
+      const lesen = (base64: string): unknown => JSON.parse(base64NachText(base64));
+      const meldung = { schluessel: 'speichern-haengt:c', rumpf: { schluessel: 'wissen.speichern-haengt', daten: { titel: 'T' } } };
+      expect(lesen(upsertParameter(null))).toBeNull();
+      expect(lesen(upsertParameter(null, [meldung]))).toEqual({ meldungen: [meldung] });
     });
   });
 });

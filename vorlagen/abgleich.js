@@ -48,6 +48,11 @@
  *   auf dem Hauptzweig sieht. `gesperrt` (Schreiben aus, oder der Branch steht noch) plant auch keine Commits. Rückmeldungen,
  *   Änderungen aus dem Repo und Konflikte laufen in jedem Weg gleich. Trägt die Datei gegenüber der Zeile nur, was der Agent
  *   selbst geschrieben hat, und gilt inzwischen etwas anderes, ist das kein Konflikt: erst nachziehen, im nächsten Lauf schreiben.
+ * - **Tickets aus der Datei** (`tickets`, COPI-281): die Schlüssel aus dem Frontmatter stehen als Text in der Zeile. Sie sind
+ *   keine Überarbeitung der Idee: ändert sich sonst nichts Sichtbares, bleibt `aktualisiert_am` (`still`).
+ * - **Meldungen** (COPI-281): jedes Ereignis trägt einen `schluessel`, an dem die Datenbank dieselbe Meldung wiedererkennt
+ *   (`wissen.meldung`). Gespeichert wird sie in einer Anweisung mit der Idee, gesendet danach, bis das Cockpit sie annimmt.
+ *   `speichern-haengt` (`branchHaengt`) gehört zu keiner Idee: der Branch steht seit über 30 Minuten.
  * - **Datei verschwunden** → Zeile markiert (`geloescht_am`, `geloescht_von`), nie gelöscht.
  */
 
@@ -56,7 +61,7 @@
  * @typedef {{
  *   id: string, pfad: string, titel: string, beschreibung: string | null, bereich: string | null, status: string,
  *   verlauf: string | null, erstellt_von_konto: string | null, blob_sha: string | null, konflikt: string | null,
- *   geloescht_am: string | null, geloescht_von: string | null,
+ *   geloescht_am: string | null, geloescht_von: string | null, tickets?: string | null,
  *   entscheidung?: string | null, entschieden_am?: string | null, ticket_url?: string | null, still?: boolean
  * }} IdeeZeile
  * @typedef {{ id: string, entscheidung: string | null, entschieden_am: string | null, ticket_url: string | null }} Rueckmeldung
@@ -69,11 +74,12 @@
  * }} Eingabe
  * @typedef {{ idee: string, pfad: string, inhalt: string, sha: string | null, neuer_sha: string, nachricht: string }} Commit
  * @typedef {{ idee: string, erfassung: string, vorgang_id: string }} Quittung
- * @typedef {{ schluessel: string, betrifft?: string, daten: { titel: string, idee: string } }} EreignisRumpf
- * @typedef {{ idee: string, rumpf: EreignisRumpf }} Ereignis
+ * @typedef {{ schluessel: string, betrifft?: string, daten: { titel: string, idee?: string } }} EreignisRumpf
+ * @typedef {{ schluessel: string, rumpf: EreignisRumpf }} Meldung `schluessel` erkennt dieselbe Meldung wieder, der im Rumpf nennt die Ereignisart
+ * @typedef {Meldung & { idee: string }} Ereignis
  * @typedef {{ idee: string, pfad: string, grund: string }} Konflikt
  * @typedef {{ upserts: IdeeZeile[], commits: Commit[], quittungen: Quittung[], ereignisse: Ereignis[], konflikte: Konflikt[], rueckmeldungen: Rueckmeldung[], hinweise: string[] }} Plan
- * @typedef {{ idee: string, commit: Commit | null, upsert: IdeeZeile | null, quittung: Quittung | null, ereignisse: EreignisRumpf[], rueckmeldung: Rueckmeldung | null }} Schritt
+ * @typedef {{ idee: string, commit: Commit | null, upsert: IdeeZeile | null, quittung: Quittung | null, meldungen: Meldung[], rueckmeldung: Rueckmeldung | null }} Schritt
  * @typedef {string | string[]} FrontmatterWert
  * @typedef {'standard' | 'wissensbasis'} Format
  * @typedef {'direkt' | 'branch' | 'gesperrt'} Schreibweg
@@ -91,7 +97,11 @@ const MAX_TEXT = 10000;
 const MAX_PFAD = 300;
 /** Höchstzahl der Entscheidungen, die `GET /intern/vorgaenge/entscheidungen` liefert. */
 const MAX_ENTSCHEIDUNGEN = 500;
-/** Form eines Jira-Schlüssels. Nur was so aussieht, kommt in eine Datei. */
+/** Höchstlänge von `wissen.idee.tickets` (CHECK-Regel `idee_tickets_laenge`). */
+const MAX_TICKETS = 500;
+/** So lange darf der Branch auf seine Übernahme warten. */
+const BRANCH_FRIST_MS = 30 * 60_000;
+/** Form eines Jira-Schlüssels. Nur was so aussieht, kommt in eine Datei oder in die Zeile. */
 const TICKET_SCHLUESSEL = /^[A-Z][A-Z0-9_]{1,19}-[1-9][0-9]{0,9}$/;
 
 /** Repo-Status (englisch) → Wert im Cockpit, beim Lesen für beide Formate. */
@@ -814,6 +824,24 @@ export function nurTicketsErgaenzt(inhalt, schluessel, sha) {
 }
 
 /**
+ * Die Ticketschlüssel aus dem Frontmatter-Feld `tickets`, in jeder Schreibweise (Liste, Blockliste, einzelner Wert), durch
+ * „, “ getrennt; `null`, wenn keiner dasteht. Was nicht wie ein Schlüssel aussieht, fehlt. Zu viele: ganze Schlüssel, dann `…`.
+ * @param {string | undefined} roh Originalzeilen des Felds (`frontmatterLesen(…).roh.tickets`)
+ * @returns {string | null}
+ */
+export function ticketsAusRepo(roh) {
+  const werte = (roh ?? '')
+    .replace(/^tickets:/, '')
+    .split('\n')
+    .flatMap((zeile) => zeile.replace(/^\s*-(?=\s)/, '').replace(/(^|\s)#.*$/, '').split(/[,[\]"']/))
+    .map((wert) => wert.trim().toUpperCase());
+  const schluessel = [...new Set(werte.filter((wert) => TICKET_SCHLUESSEL.test(wert)))];
+  const ganz = schluessel.join(', ');
+  if (ganz.length <= MAX_TICKETS) return ganz || null;
+  return `${ganz.slice(0, ganz.lastIndexOf(', ', MAX_TICKETS - 3))}, …`;
+}
+
+/**
  * Die Schlüssel erledigter Aufträge „Ticket erzeugen“ je Idee, ältester zuerst. Die API liefert jüngste zuerst.
  * @param {Auftrag[]} auftraege
  */
@@ -1115,7 +1143,7 @@ function dateiname(pfad) {
  * @returns {IdeeZeile}
  */
 function zeileAusDatei(datei, id, zeile, konto) {
-  const { daten, rumpf } = frontmatterLesen(datei.inhalt);
+  const { daten, rumpf, roh } = frontmatterLesen(datei.inhalt);
   const teil = rumpfTeilen(rumpf);
   const summary = text(daten.summary);
   const sha = datei.sha.toLowerCase();
@@ -1132,6 +1160,7 @@ function zeileAusDatei(datei, id, zeile, konto) {
     konflikt: null,
     geloescht_am: null,
     geloescht_von: null,
+    tickets: ticketsAusRepo(roh.tickets),
   };
 }
 
@@ -1150,8 +1179,43 @@ function ungeaendert(alt, neu) {
  */
 function zeileGleich(a, b) {
   /** @type {(keyof IdeeZeile)[]} */
-  const felder = ['id', 'pfad', 'titel', 'beschreibung', 'bereich', 'status', 'verlauf', 'erstellt_von_konto', 'blob_sha', 'konflikt', 'geloescht_am', 'geloescht_von'];
+  const felder = ['id', 'pfad', 'titel', 'beschreibung', 'bereich', 'status', 'verlauf', 'erstellt_von_konto', 'blob_sha', 'konflikt', 'geloescht_am', 'geloescht_von', 'tickets'];
   return felder.every((f) => (a[f] ?? null) === (b[f] ?? null) || (f === 'geloescht_am' && a[f] !== null && b[f] !== null));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Meldungen
+
+/**
+ * @param {string} art Kennung der Ereignisart im Manifest
+ * @param {{ id: string, titel: string }} idee
+ * @param {{ stand?: string, betrifft?: string }} [weiter] `stand` unterscheidet Meldungen derselben Art zu derselben Idee
+ * @returns {Ereignis}
+ */
+function ereignis(art, { id, titel }, { stand, betrifft } = {}) {
+  return {
+    idee: id,
+    schluessel: [art, id, ...(stand === undefined ? [] : [stand])].join(':'),
+    rumpf: { schluessel: `${MODUL}.${art}`, ...(betrifft === undefined ? {} : { betrifft }), daten: { titel: ereignisTitel(titel), idee: id } },
+  };
+}
+
+/**
+ * Wartet der Schreib-Branch zu lange auf seine Übernahme? Eine Meldung je Stand des Branches (`speichern-haengt:<Commit>`).
+ * @param {unknown} commit `commit` aus der Antwort von Forgejo auf `GET …/branches/<name>`
+ * @param {string} jetzt
+ * @returns {{ meldung: Meldung | null, hinweis: string | null }}
+ */
+export function branchHaengt(commit, jetzt) {
+  const { id, timestamp } = /** @type {{ id?: unknown, timestamp?: unknown }} */ (commit ?? {});
+  // Nur mit Zeitzone: ohne sie läse `Date.parse` die Zeit in der Zone des Servers.
+  const seit = typeof timestamp === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(timestamp) ? Date.parse(timestamp) : NaN;
+  if (typeof id !== 'string' || !SHA.test(id) || Number.isNaN(seit)) {
+    return { meldung: null, hinweis: 'letzter Commit des Schreib-Branches nicht lesbar, ob er zu lange steht, bleibt offen' };
+  }
+  if (Date.parse(jetzt) - seit <= BRANCH_FRIST_MS) return { meldung: null, hinweis: null };
+  const titel = 'Änderungen warten seit über 30 Minuten im Repo auf die Übernahme';
+  return { meldung: { schluessel: `speichern-haengt:${id}`, rumpf: { schluessel: `${MODUL}.speichern-haengt`, daten: { titel } } }, hinweis: null };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1308,7 +1372,7 @@ export function planen(eingabe) {
     if (!imHauptzweig) continue;
     plan.upserts.push(zeileAusDatei(neu, id, undefined, e.von.id));
     plan.quittungen.push({ idee: id, erfassung: e.id, vorgang_id: id });
-    plan.ereignisse.push({ idee: id, rumpf: { schluessel: `${MODUL}.idee-neu`, daten: { titel: ereignisTitel(titel), idee: id } } });
+    plan.ereignisse.push(ereignis('idee-neu', { id, titel }));
   }
 
   // 3. Jede Datei: geltende Entscheidung (oder ihre Rücknahme) schreiben, Konflikt melden oder die Zeile nachziehen.
@@ -1342,8 +1406,8 @@ export function planen(eingabe) {
     const schluessel = tickets.get(id);
     const ersteller = ausRepo.erstellt_von_konto;
     const zurueckMelden = () => {
-      if (ersteller === null) return;
-      plan.ereignisse.push({ idee: id, rumpf: { schluessel: `${MODUL}.idee-zurueck`, betrifft: ersteller, daten: { titel: ereignisTitel(ausRepo.titel), idee: id } } });
+      if (ersteller === null || e === undefined) return;
+      plan.ereignisse.push(ereignis('idee-zurueck', ausRepo, { stand: e.am, betrifft: ersteller }));
     };
     // Über den Branch kam nur, was der Agent schrieb, und im Cockpit gilt schon etwas anderes: erst nachziehen.
     const nurEigenes =
@@ -1395,8 +1459,10 @@ export function planen(eingabe) {
         const basis = alt !== undefined && alt.geloescht_am === null ? alt : { ...ausRepo, blob_sha: null };
         // Die Marke allein ist keine Änderung; steht in der Datei Überarbeitetes, ist die Idee wieder eine Aufgabe.
         const still = basis === alt && unberuehrt(alt, ausRepo, ausRepo.verlauf, undefined);
-        plan.upserts.push({ ...basis, konflikt: marke, ...(still ? { still } : {}) });
-        plan.ereignisse.push({ idee: id, rumpf: { schluessel: `${MODUL}.konflikt`, daten: { titel: ereignisTitel(ausRepo.titel), idee: id } } });
+        plan.upserts.push({ ...basis, konflikt: marke, tickets: ausRepo.tickets ?? null, ...(still ? { still } : {}) });
+        plan.ereignisse.push(ereignis('konflikt', ausRepo, { stand: marke }));
+      } else if (alt.geloescht_am === null && (alt.tickets ?? null) !== ausRepo.tickets) {
+        plan.upserts.push({ ...alt, tickets: ausRepo.tickets ?? null, still: true });
       }
       continue;
     }
@@ -1408,27 +1474,29 @@ export function planen(eingabe) {
       const betreff = `%t Ticket ${eingetragen.neu.join(', ')} eingetragen`;
       const warum = 'Im Cockpit wurde zu dieser Idee ein Ticket erzeugt; der Schlüssel steht damit auch im Repo.';
       if (schreiben({ idee: id, pfad: d.pfad, inhalt: neu.inhalt, sha: d.sha, neuer_sha: neu.sha, nachricht: nachricht(ausRepo.titel, betreff, warum) })) {
-        plan.upserts.push(zeileAusDatei(neu, id, alt, ersteller));
+        plan.upserts.push({ ...zeileAusDatei(neu, id, alt, ersteller), still: true });
         continue;
       }
     }
 
     if (alt === undefined || !zeileGleich(alt, ausRepo)) {
       // Nachziehen ohne Zutun eines Menschen: dieselbe Datei wird anders gelesen (Update), aufgelöste Konfliktmarke, oder
-      // der Commit steht schon im Repo (seine Antwort oder das Speichern ging verloren).
-      let still = alt !== undefined && (nurEigenes || ungeaendert(alt, ausRepo) || (alt.konflikt !== null && unberuehrt(alt, ausRepo, ausRepo.verlauf, e?.wert)));
+      // der Commit steht schon im Repo (seine Antwort oder das Speichern ging verloren). Ebenso, wenn nur die Tickets anders sind.
+      const nurTickets = alt !== undefined && (alt.tickets ?? null) !== ausRepo.tickets && unberuehrt(alt, ausRepo, ausRepo.verlauf, undefined);
+      let still = alt !== undefined && (nurEigenes || nurTickets || ungeaendert(alt, ausRepo) || (alt.konflikt !== null && unberuehrt(alt, ausRepo, ausRepo.verlauf, e?.wert)));
       if (!still && alt !== undefined && e !== undefined && ausRepo.status === e.wert && letzte?.am === e.am && letzte?.wert === e.wert) {
         const davor = verlaufOhneEintrag(verlauf, e);
         still = davor !== undefined && unberuehrt(alt, ausRepo, davor, e.wert);
       }
       plan.upserts.push({ ...ausRepo, ...(still ? { still } : {}) });
     }
-    // Im direkten Weg meldet schon der Lauf, der die Entscheidung schreibt.
-    if (schreibweg !== 'direkt' && !unveraendert && e?.wert === 'nicht_ausgereift' && neuEntschieden(alt, verlauf, e)) zurueckMelden();
+    // Der Commit steht im Repo, gemeldet wurde noch nicht: über den Branch, oder im direkten Weg nach verlorener Antwort bzw.
+    // gescheitertem Speichern.
+    if (!unveraendert && e?.wert === 'nicht_ausgereift' && neuEntschieden(alt, verlauf, e)) zurueckMelden();
     // Ohne Zeile wurde nie gemeldet (erst speichern, dann melden). Eine Erfassung aus dem Cockpit, deren Speichern scheiterte,
     // wird hier nachgeholt, auch im ersten Lauf.
     if (alt === undefined && ausRepo.status === 'offen' && (!ersterLauf || kontoNachPfad.has(d.pfad))) {
-      plan.ereignisse.push({ idee: id, rumpf: { schluessel: `${MODUL}.idee-neu`, daten: { titel: ereignisTitel(ausRepo.titel), idee: id } } });
+      plan.ereignisse.push(ereignis('idee-neu', ausRepo));
     }
   }
 
@@ -1493,8 +1561,8 @@ function eigeneEintraege(alt, neu, verlauf) {
 
 /**
  * Bündelt einen Plan je Idee. Die Rückmeldung schreibt der Workflow zuerst und für sich; dann je Idee Commit, Upsert,
- * Quittung, Ereignisse. Ein Bündel, dessen Commit scheitert, endet dort — die Zeile bleibt alt (bis auf die Rückmeldung), die
- * Erfassung offen, der nächste Lauf plant neu.
+ * Quittung; die Meldungen speichert der Upsert mit. Ein Bündel, dessen Commit scheitert, endet dort — die Zeile bleibt alt
+ * (bis auf die Rückmeldung), die Erfassung offen, der nächste Lauf plant neu.
  * @param {Plan} plan
  * @returns {Schritt[]}
  */
@@ -1505,7 +1573,7 @@ export function schritte(plan) {
   const schritt = (idee) => {
     let s = nachIdee.get(idee);
     if (s === undefined) {
-      s = { idee, commit: null, upsert: null, quittung: null, ereignisse: [], rueckmeldung: null };
+      s = { idee, commit: null, upsert: null, quittung: null, meldungen: [], rueckmeldung: null };
       nachIdee.set(idee, s);
     }
     return s;
@@ -1513,7 +1581,7 @@ export function schritte(plan) {
   for (const c of plan.commits) schritt(c.idee).commit = c;
   for (const u of plan.upserts) schritt(u.id).upsert = u;
   for (const q of plan.quittungen) schritt(q.idee).quittung = q;
-  for (const e of plan.ereignisse) schritt(e.idee).ereignisse.push(e.rumpf);
+  for (const e of plan.ereignisse) schritt(e.idee).meldungen.push({ schluessel: e.schluessel, rumpf: e.rumpf });
   for (const m of plan.rueckmeldungen) schritt(m.id).rueckmeldung = m;
   return [...nachIdee.values()];
 }
@@ -1630,7 +1698,8 @@ export function repoDateienAus(ordner, antworten, lebende = 0) {
  * Der Parameter für die Postgres-Knoten „Idee speichern“ und „Rückmeldung speichern“: Upsert bzw. Rückmeldung als JSON,
  * Base64-kodiert, damit n8n ihn nicht an Kommas zerlegt. Die SQL dekodiert mit `convert_from(decode($1, 'base64'), 'UTF8')::jsonb`.
  * @param {IdeeZeile | Rueckmeldung | null} upsert
+ * @param {Meldung[]} [meldungen] was „Idee speichern“ in derselben Anweisung unter `wissen.meldung` ablegt
  */
-export function upsertParameter(upsert) {
-  return textNachBase64(JSON.stringify(upsert));
+export function upsertParameter(upsert, meldungen = []) {
+  return textNachBase64(JSON.stringify(meldungen.length === 0 ? upsert : { ...upsert, meldungen }));
 }

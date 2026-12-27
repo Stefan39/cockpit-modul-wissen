@@ -1,6 +1,6 @@
 /**
  * Führt die n8n-Vorlage so weit aus wie n8n selbst, soweit sie es nutzt: `executionOrder: v1` (Verzweigungen nacheinander,
- * die obere zuerst), Items mit Herkunft (`$('Knoten').item`), Code-, IF-, Set-, Postgres- und HTTP-Knoten.
+ * die obere zuerst, dann die linke), Items mit Herkunft (`$('Knoten').item`), Code-, IF-, Set-, Postgres- und HTTP-Knoten.
  * Postgres und HTTP stellt der Aufrufer. Kein Testfall.
  */
 export interface Antwort {
@@ -163,8 +163,8 @@ export async function ausfuehren(workflow: Workflow, umgebung: Umgebung): Promis
           // Wie n8n: eine Anweisung ohne Zeilen liefert `{ success: true }`.
           ergebnis.push(...(zeilen.length === 0 ? [{ success: true }] : zeilen).map((zeile) => kind(item, k.name, zeile)));
         } catch (ursache) {
-          if (k.onError !== 'continueErrorOutput') throw ursache;
-          fehler.push(kind(item, k.name, { error: String(ursache) }));
+          if (!k.onError?.startsWith('continue')) throw ursache;
+          (k.onError === 'continueErrorOutput' ? fehler : ergebnis).push(kind(item, k.name, { error: String(ursache) }));
         }
       }
       return [ergebnis, fehler];
@@ -189,7 +189,8 @@ export async function ausfuehren(workflow: Workflow, umgebung: Umgebung): Promis
     const ausgang = await knotenLauf(k, eingabe);
     ausgaben.set(name, ausgang.flat());
     const ziele = (workflow.connections[name]?.main ?? []).flatMap((verbindungen, i) => verbindungen.map((v) => ({ name: v.node, items: ausgang[i] ?? [] })));
-    ziele.sort((a, b) => (knoten.get(a.name)?.position[1] ?? 0) - (knoten.get(b.name)?.position[1] ?? 0));
+    const [x, y] = [0, 1].map((achse) => (n: string) => knoten.get(n)?.position[achse] ?? 0) as [(n: string) => number, (n: string) => number];
+    ziele.sort((a, b) => y(a.name) - y(b.name) || x(a.name) - x(b.name));
     for (const ziel of ziele) {
       if (ziel.items.length > 0) await weiter(ziel.name, ziel.items);
     }

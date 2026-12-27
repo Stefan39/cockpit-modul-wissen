@@ -16,7 +16,7 @@ Schon mit 0.3.0 installiert? Dann weiter bei [„Von 0.3.0 auf 0.4.0“](#von-03
 
 | Teil | Datei | Wer schreibt |
 | --- | --- | --- |
-| Fachschema `wissen` (Tabelle `idee`, Buchführung `_migration`) | `sql/wissen/0001_idee.sql`, `0002_abgleich.sql`, `0003_rueckmeldung.sql` | der Agent `wissen-sync` |
+| Fachschema `wissen` (Tabellen `idee` und `meldung`, Buchführung `_migration`) | `sql/wissen/0001_idee.sql`, `0002_abgleich.sql`, `0003_rueckmeldung.sql`, `0004_meldung.sql` | der Agent `wissen-sync` |
 | Rechte der Rolle `wissen_agent` | `sql/rechte.sql` | – |
 | Modul-View | `sql/views/v_modul_wissen_idee.sql` | niemand (liest nur `wissen.idee`) |
 | Widget-View | `sql/views/v_modul_wissen_widget_offen.sql` | niemand |
@@ -76,8 +76,8 @@ Unter **Verwaltung → Module** beim Modul „Wissen“ auf **Einrichten**:
 3. **Token erzeugen.** Es erscheint **genau einmal**, gilt nur für das Modul „Wissen“ und hat genau die Rechte, die der Agent
    braucht (`vorgang_lesen`, `modul_schreiben`). Die Anmeldung darf dafür höchstens 15 Minuten alt sein. Der Betriebs-Admin
    kann das immer; die Betreuung braucht bei diesem Fachmodul seine Freigabe „Lesen und entscheiden“ (Verwaltung → Betreuung).
-4. **Passwort der Datenbankrolle** `wissen_agent` (sie liest und schreibt nur `wissen.idee`, kein `DELETE`, nichts in
-   `cockpit`) auf dem Server setzen:
+4. **Passwort der Datenbankrolle** `wissen_agent` (sie liest und schreibt nur `wissen.idee` und `wissen.meldung`, kein
+   `DELETE`, nichts in `cockpit`) auf dem Server setzen:
 
    ```bash
    docker compose exec cockpit-installer node dist/cli/index.js agent-zugang wissen
@@ -243,9 +243,10 @@ Webhook **„Jetzt abgleichen“**. Ein Lauf:
 3. plant im Code-Knoten „Plan“ (`planen` aus `vorlagen/abgleich.js`), was zu tun ist,
 4. trägt zuerst Entscheidungen und Ticket-Links in `wissen.idee` ein (Knoten „Rückmeldung speichern“, siehe
    „Entscheidungen und Ticket-Links“),
-5. führt je Idee aus: Commit ins Repo → Zeile in `wissen.idee` → Erfassung quittieren → Ereignisse. Scheitert der Commit
+5. führt je Idee aus: Commit ins Repo → Zeile in `wissen.idee`, zusammen mit ihren Meldungen → Erfassung quittieren. Scheitert der Commit
    (etwa weil jemand die Datei gerade geändert hat), endet es für diese Idee dort; der nächste Lauf plant neu. Über einen
-   Branch oder ganz ohne Schreiben läuft es anders, siehe „Schreibweg“.
+   Branch oder ganz ohne Schreiben läuft es anders, siehe „Schreibweg“,
+6. sendet zum Schluss alle Meldungen, die das Cockpit noch nicht angenommen hat (siehe „Meldungen“).
 
 Was wohin geht:
 
@@ -319,6 +320,8 @@ gemeldet. Eine Erfassung, deren Datei schon auf dem Hauptzweig liegt, wird immer
   **den Branch löschen**. Der nächste Lauf schreibt alles neu, das noch aussteht. Verloren geht nichts; bis dahin warten
   auch die übrigen Änderungen. Liegt es an derselben Datei, die jemand auf dem Hauptzweig geändert hat, gilt nach dem Löschen
   die normale Regel unter „Konflikte“.
+- **Steht der Branch länger als 30 Minuten** (gemessen an seinem letzten Commit), meldet der Agent „Ideen konnten nicht gespeichert
+  werden“ an alle, die das Modul sehen, einmal je Stand des Branches. Meist ist er abgelehnt, oder der Prüfworkflow läuft nicht.
 - **Ändert jemand eine Datei von Hand, während ihre Entscheidung auf dem Branch wartet,** meldet der Agent den Konflikt sofort, auch
   wenn der Prüfworkflow beides danach sauber zusammenführt. In dem Fall ist nichts zu tun: der nächste Lauf übernimmt die
   Datei und leert `konflikt`.
@@ -370,13 +373,18 @@ der Branch noch steht (Antwort weder 200 noch 404), endet der Lauf mit „Branch
 
 ### Ticketschlüssel
 
-Der Agent ergänzt `tickets: [<schluessel>]` und ändert sonst nichts (auch nicht `status`, `updated` oder den Verlauf).
+**Aus der Datei ins Cockpit:** Was unter `tickets` im Frontmatter steht, zeigt die Detailseite unter „Tickets im Repo“
+(`wissen.idee.tickets`), durch Komma getrennt; gelesen werden eine Liste, eine Blockliste und ein einzelner Wert. Nur was wie ein
+Jira-Schlüssel aussieht, erscheint; bei mehr als 500 Zeichen endet die Anzeige mit `…`. Es ist Text, kein Link: der Link des im
+Cockpit erzeugten Tickets steht unter „Ticket“. Ändert jemand nur `tickets`, bleibt „Zuletzt geändert“, und die Idee wird nicht
+wieder zur Aufgabe. Nach dem Update füllt der erste Lauf der neuen Vorlage die Spalte für alle Ideen, ohne Meldung.
+
+**Aus dem Cockpit in die Datei:** Der Agent ergänzt `tickets: [<schluessel>]` und ändert sonst nichts (auch nicht `status`, `updated` oder den Verlauf).
 
 - Vorhandene Einträge bleiben. Eine Liste in eckigen Klammern und eine Blockliste werden verlängert; ein einzelner Wert oder
   eine Aufzählung mit Kommas wird zur Liste. Steht der Schlüssel schon dort, passiert nichts.
 - Jede andere Zeile der Datei bleibt Byte für Byte stehen, auch die Zeilenenden.
-- Das Eintragen setzt „Zuletzt geändert“ der Idee im Cockpit neu. Erledigte (und verworfene) Ideen bleiben dadurch länger
-  in der Liste: die 90 Tage beginnen von vorn.
+- Das Eintragen lässt „Zuletzt geändert“ der Idee im Cockpit stehen.
 - Im Zweifel schreibt er nichts: etwa bei einer Liste in eckigen Klammern über mehrere Zeilen, verschachtelten Einträgen,
   `tickets :` oder `"tickets":`, Leerzeichen hinter einer `---`-Zeile oder einem Frontmatter ohne schließende Zeile. Der
   Schlüssel fehlt dann im Repo, bis jemand die Datei vereinfacht; der Link im Cockpit ist davon unberührt. „Plan“ gibt je
@@ -387,15 +395,39 @@ Der Agent ergänzt `tickets: [<schluessel>]` und ändert sonst nichts (auch nich
 - Wer den Schlüssel im Repo entfernt, bekommt ihn mit dem nächsten Abgleich zurück: der Auftrag steht weiter im Cockpit.
 - Die API liefert die jüngsten 500 erledigten Aufträge.
 
-**Schema ohne Fachmigration 0003** (neue Vorlage vor der Installation): Der Lauf endet am Knoten „Ideen lesen“ mit
-`column "entscheidung" does not exist`, ohne etwas zu schreiben. Die Vorlage von 0.2.1 läuft auch gegen das neue Schema
-fehlerfrei, trägt aber weder Entscheidungen noch Links ein.
+### Meldungen
+
+Jede Meldung steht in `wissen.meldung`, bevor sie gesendet wird: die zu einer Idee entsteht in derselben Anweisung wie ihre Zeile,
+und derselbe `schluessel` (etwa `idee-neu:<id>`) entsteht nie zweimal. Gesendet wird nach dem Speichern, höchstens 100 je Lauf.
+
+- **Nimmt das Cockpit sie nicht an,** versucht es jeder weitere Lauf erneut, auch wenn sich sonst nichts geändert hat. Nach dem
+  10. Versuch bleibt sie liegen (bei einem Lauf alle 5 Minuten nach knapp einer Stunde); „Ereignisse aufteilen“ nennt sie in
+  jedem Lauf als Hinweis (`console.log`).
+- **401 und 403 zählen nicht als Versuch:** da stimmt das Token nicht. Mit einem gültigen gehen die Meldungen im nächsten Lauf
+  hinaus. Die Antwort steht in der Ausgabe von „Ereignis senden“; der Lauf endet deshalb nicht rot.
+- **Selten kommt eine doppelt an:** geht die Antwort des Cockpits verloren, oder laufen zwei Ausführungen gleichzeitig, sendet der
+  Agent sie noch einmal. Das Cockpit erkennt Wiederholungen nicht.
+- Gesendete Zeilen bleiben stehen; löschen lässt die Tabelle nicht zu.
+
+Was noch offen ist, und eine liegengebliebene noch einmal senden (als Superuser; der nächste Lauf nimmt sie wieder auf):
+
+```sql
+SELECT id, schluessel, angelegt_am, versuche FROM wissen.meldung WHERE gesendet_am IS NULL;
+UPDATE wissen.meldung SET versuche = 0 WHERE id = <id>;
+```
+
+### Störungen
+
+**Vorlage neuer als das Schema** (importiert, bevor das Modul aktualisiert ist): Der Lauf endet am Knoten „Ideen lesen“ mit
+`column … does not exist`, ohne etwas zu schreiben. Umgekehrt läuft eine ältere Vorlage gegen ein neueres Schema fehlerfrei weiter,
+nur ohne das Neue: die von 0.2.1 trägt weder Entscheidungen noch Links ein, die von 0.4.0 keine „Tickets im Repo“, und
+sie sendet jede Meldung nur einmal.
 
 **Aufträge nicht lesbar** (Cockpit antwortet nicht oder lehnt ab): Der übrige Abgleich läuft durch, danach endet der Lauf in
 n8n als Fehler („wissen-sync gestört: Aufträge lesen (HTTP …)“). Der nächste Lauf holt das Eintragen nach. **Datenbank beim
 Speichern weg oder ohne Recht:** Der Lauf endet als Fehler, für die betroffenen Ideen ohne Quittung und Meldung. Die Daten
-bleiben heil: Der nächste Lauf holt Zeile, Quittung und die Meldung „Neue Idee“ nach. Nur „Idee zur Überarbeitung zurück“
-entfällt im direkten Weg, wenn die Datei da schon ins Repo geschrieben war. **Schreiben ins Repo abgelehnt:** siehe
+bleiben heil: Der nächste Lauf holt Zeile, Quittung und Meldung nach. Die Meldungen der übrigen Ideen gehen trotzdem hinaus,
+spätestens im nächsten Lauf. **Schreiben ins Repo abgelehnt:** siehe
 „Schreibweg“.
 
 **Fehlgeschlagene Ausführungen melden lassen:** Die Störungen oben stehen nur in n8n. Richten Sie dort einen Error-Workflow
@@ -422,7 +454,7 @@ ein (Workflow → Settings → Error workflow), der fehlgeschlagene Ausführunge
    | --- | --- |
    | „Schreib-Branch lesen“, „Forgejo Ordner lesen“, „Datei lesen“, „Forgejo schreiben“ | `Forgejo wissen-sync` |
    | „Erfassungen lesen“, „Entscheidungen lesen“, „Aufträge lesen“, „Quittieren“, „Ereignis senden“ | `Cockpit wissen-sync` |
-   | „Ideen lesen“, „Rückmeldung speichern“, „Idee speichern“ | `Cockpit DB wissen-sync` |
+   | „Ideen lesen“, „Rückmeldung speichern“, „Idee speichern“, „Meldungen lesen“, „Ergebnis festhalten“ | `Cockpit DB wissen-sync` |
    | „Jetzt abgleichen“ | `Webhook wissen-sync` |
 
    Wird die Vorlage ein zweites Mal in dieselbe
@@ -436,7 +468,7 @@ ein (Workflow → Settings → Error workflow), der fehlgeschlagene Ausführunge
    abgleichen“ nur auf den Webhook. Prüfen: jede Datei aus `ideen/` steht in
    `wissen.idee` (`SELECT id, pfad, status FROM wissen.idee`) und in der Liste im Cockpit; offene Erfassungen sind Dateien
    geworden und aus dem Kasten „Erfasst, wird übernommen“ verschwunden. Ein zweiter Lauf von Hand tut nichts mehr (keine
-   Commits, keine Ereignisse) — das ist der Normalfall. Im Weg `branch` werden aus Erfassungen erst Dateien, wenn der Branch
+   Commits, keine Meldungen) — das ist der Normalfall. Im Weg `branch` werden aus Erfassungen erst Dateien, wenn der Branch
    übernommen ist; der Lauf danach quittiert sie.
 5. **Aktivieren.** Anstoßen von außen:
    `curl -X POST -H "X-Wissen-Sync: <Wert>" https://<n8n>/webhook/wissen-sync-jetzt`.
@@ -478,7 +510,6 @@ Forgejo ihn wegen des SHA ab — auch dann wird nichts überschrieben.
 - Verwirft ein Betriebs-Admin eine Erfassung genau zwischen Lesen und Quittieren, steht die Datei schon im Repo; sie ist dann
   eine normale Idee und kann im Repo gelöscht werden. Im Weg `branch` reicht dieses Zeitfenster vom Commit bis zum Lauf nach
   der Übernahme.
-- Ereignisse sind Hinweise: scheitert das Senden, wiederholt der Agent es nicht (die Zeile ist schon geschrieben).
 - Je Lauf eine Anfrage je Datei an Forgejo; für einige hundert Ideen reicht der 5-Minuten-Takt.
 
 ## Kennungen und Pfade

@@ -11,9 +11,9 @@ export const DEMO_DATEI = 'demo/ideen.sql';
 
 export const KERN_VERSION = (JSON.parse(readFileSync('node_modules/@stefan39/cockpit/package.json', 'utf8')) as { version: string }).version;
 
-/** Leert die Fachtabelle (nur in der Testdatenbank; die Löschsperre gilt für DELETE, nicht für TRUNCATE). */
+/** Leert die Fachtabellen (nur in der Testdatenbank; die Löschsperre gilt für DELETE, nicht für TRUNCATE). */
 export async function ideenLeeren(pool: pg.Pool): Promise<void> {
-  await pool.query('TRUNCATE wissen.idee');
+  await pool.query('TRUNCATE wissen.idee, wissen.meldung');
 }
 
 export interface IdeeWunsch {
@@ -26,6 +26,8 @@ export interface IdeeWunsch {
   /** Vor wie langer Zeit entschieden, als Postgres-Intervall. */
   readonly entschiedenVor?: string;
   readonly ticketUrl?: string;
+  /** Die Schlüssel aus der Datei. */
+  readonly tickets?: string;
   /** Vor wie langer Zeit zuletzt geändert, als Postgres-Intervall. */
   readonly vor?: string;
   readonly geloescht?: boolean;
@@ -35,10 +37,10 @@ export interface IdeeWunsch {
 export async function idee(pool: pg.Pool, id: string, wunsch: IdeeWunsch = {}): Promise<void> {
   await pool.query(
     `INSERT INTO wissen.idee (id, pfad, titel, beschreibung, bereich, status, aktualisiert_am, erstellt_am, geloescht_am, geloescht_von,
-                              entscheidung, entschieden_am, ticket_url)
+                              entscheidung, entschieden_am, ticket_url, tickets)
      VALUES ($1, 'ideen/' || $1 || '.md', $2, $3, $4, $5, now() - $6::interval, now() - $6::interval,
              CASE WHEN $7 THEN now() END, CASE WHEN $7 THEN 'wissen-sync' END,
-             $8, CASE WHEN $8::text IS NOT NULL THEN now() - $9::interval END, $10)`,
+             $8, CASE WHEN $8::text IS NOT NULL THEN now() - $9::interval END, $10, $11)`,
     [
       id,
       wunsch.titel ?? `Idee ${id}`,
@@ -50,6 +52,7 @@ export async function idee(pool: pg.Pool, id: string, wunsch: IdeeWunsch = {}): 
       wunsch.entscheidung ?? null,
       wunsch.entschiedenVor ?? '0 seconds',
       wunsch.ticketUrl ?? null,
+      wunsch.tickets ?? null,
     ],
   );
 }

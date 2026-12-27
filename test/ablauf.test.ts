@@ -6,7 +6,7 @@
  */
 import { readFileSync } from 'node:fs';
 import type pg from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { testDatenbankUrl } from '@stefan39/cockpit/testen/testdatenbank';
 import { frontmatterLesen } from '../vorlagen/abgleich.js';
 import { VORLAGE_DATEI } from '../scripts/vorlage-bauen.mjs';
@@ -47,6 +47,8 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
   let auftraege: () => Antwort;
   let anfragen: Anfrage[];
   let wirftGanz: string | undefined;
+  /** Antwort des Cockpits auf `POST /intern/ereignis`. */
+  let ereignisAntwort: (anfrage: Anfrage) => Antwort;
   let sqlFehler: ((query: string, parameter: unknown[]) => boolean) | undefined;
 
   function http(anfrage: Anfrage): Promise<Antwort> {
@@ -66,7 +68,7 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
       if (pfad === '/intern/vorgaenge/erfassungen') return antwort({ erfassungen });
       if (pfad === '/intern/vorgaenge/entscheidungen') return entscheidungen();
       if (pfad === '/intern/vorgaenge/auftraege') return auftraege();
-      return antwort({ id: '1' }, pfad === '/intern/ereignis' ? 201 : 200);
+      return pfad === '/intern/ereignis' ? ereignisAntwort(anfrage) : antwort({ id: '1' });
     });
   }
 
@@ -99,6 +101,7 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
     anfragen = [];
     wirftGanz = undefined;
     sqlFehler = undefined;
+    ereignisAntwort = () => antwort({ id: '1' }, 201);
     auftraege = () =>
       antwort({ auftraege: [{ id: '7', vorgang_id: 'suche', faehigkeit: 'ticket', schluessel: 'ABC-7', url: 'https://beispiel.atlassian.net/browse/ABC-7', erledigt_am: '2026-12-24T09:00:00.000Z' }] });
   });
@@ -171,6 +174,134 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
     await expect(lauf()).rejects.toThrow(/Idee speichern/);
     expect(gesendet('/uebernommen').map((a) => a.url.pathname)).toEqual(['/intern/vorgaenge/erfassungen/3/uebernommen']);
     expect(gesendet('/intern/ereignis')).toHaveLength(1);
+  });
+
+  describe('Meldungen', () => {
+    const meldungen = async (): Promise<Record<string, unknown>[]> =>
+      (await pool.query<Record<string, unknown>>('SELECT schluessel, versuche, gesendet_am IS NOT NULL AS gesendet FROM wissen.meldung ORDER BY id')).rows;
+    const zaehlen = async (vorlage = workflow): Promise<number> => {
+      anfragen = [];
+      await lauf(vorlage);
+      return gesendet('/intern/ereignis').length;
+    };
+    const keineAntwort = (): Antwort => {
+      throw new Error('ECONNREFUSED');
+    };
+
+    beforeEach(() => {
+      auftraege = () => antwort({ auftraege: [] });
+      erfassungen = [neueErfassung];
+    });
+
+    it.each([['HTTP 500', () => antwort({}, 500)], ['HTTP 422', () => antwort({}, 422)], ['keine Antwort', keineAntwort]])(
+      '%s: der nächste Lauf sendet sie erneut, auch ohne neue Änderung, nach Erfolg nie wieder',
+      async (_, kaputt) => {
+        ereignisAntwort = kaputt;
+        expect(await zaehlen()).toBe(1);
+        erfassungen = [];
+        expect(await meldungen()).toEqual([{ schluessel: 'idee-neu:neu', versuche: 1, gesendet: false }]);
+        ereignisAntwort = () => antwort({ id: '1' }, 201);
+        expect(await zaehlen()).toBe(1);
+        expect(await meldungen()).toEqual([{ schluessel: 'idee-neu:neu', versuche: 1, gesendet: true }]);
+        expect(await zaehlen()).toBe(0);
+      },
+    );
+
+    it('nach dem 10. Versuch bleibt sie liegen, mit Hinweis im Lauf', async () => {
+      const protokoll = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      try {
+        ereignisAntwort = () => antwort({}, 500);
+        for (let i = 0; i < 10; i += 1) expect(await zaehlen()).toBe(1);
+        expect(protokoll).not.toHaveBeenCalled();
+        ereignisAntwort = () => antwort({ id: '1' }, 201);
+        expect(await zaehlen()).toBe(0);
+        expect(protokoll.mock.calls.flat()).toEqual([expect.stringContaining('idee-neu:neu')]);
+        expect(await meldungen()).toEqual([{ schluessel: 'idee-neu:neu', versuche: 10, gesendet: false }]);
+      } finally {
+        protokoll.mockRestore();
+      }
+    });
+
+    it.each([[401], [403]])('%i (Token) zählt nicht als Versuch', async (status) => {
+      ereignisAntwort = () => antwort({}, status);
+      for (let i = 0; i < 12; i += 1) expect(await zaehlen()).toBe(1);
+      ereignisAntwort = () => antwort({ id: '1' }, 201);
+      expect(await zaehlen()).toBe(1);
+      expect(await meldungen()).toEqual([{ schluessel: 'idee-neu:neu', versuche: 0, gesendet: true }]);
+    });
+
+    it('jede Meldung für sich: eine abgelehnte hält die andere nicht auf', async () => {
+      erfassungen = [neueErfassung, { ...neueErfassung, id: '4', werte: { titel: 'Zweite', bereich: 'Technik' } }];
+      ereignisAntwort = (a) => antwort({}, a.rumpf?.includes('Zweite') === true ? 422 : 201);
+      expect(await zaehlen()).toBe(2);
+      expect((await meldungen()).map((m) => [m.schluessel, m.gesendet, m.versuche])).toEqual([['idee-neu:neu', true, 0], ['idee-neu:zweite', false, 1]]);
+    });
+
+    it('gesendet wird erst, wenn alles gespeichert ist', async () => {
+      dateien.set('ideen/andere.md', '---\ntitle: Andere\nstatus: open\n---\n');
+      let ideenBeimSenden: Promise<number | null> | undefined;
+      ereignisAntwort = () => {
+        ideenBeimSenden ??= pool.query('SELECT 1 FROM wissen.idee').then((r) => r.rowCount);
+        return antwort({ id: '1' }, 201);
+      };
+      await lauf();
+      expect(await ideenBeimSenden).toBe(3);
+    });
+
+    it('auch wenn das Schreiben ins Repo dauerhaft scheitert, gehen offene Meldungen hinaus, bevor der Lauf rot endet', async () => {
+      ereignisAntwort = keineAntwort;
+      await lauf();
+      ereignisAntwort = () => antwort({ id: '1' }, 201);
+      erfassungen = [{ ...neueErfassung, id: '4', werte: { titel: 'Zweite', bereich: 'Technik' } }];
+      forgejoStatt = (a) => (a.methode === 'POST' ? antwort({}, 403) : undefined);
+      anfragen = [];
+      await expect(lauf()).rejects.toThrow(/Schreiben ins Repo/);
+      expect(gesendet('/intern/ereignis')).toHaveLength(1);
+    });
+
+    describe('Branch steht zu lange', () => {
+      const BRANCH = 'chat/cockpit-ideen';
+      const ueberBranch = mitEinstellungen({ schreiben: 'branch' });
+      const steht = (id: string, minuten: number, versatz = 'Z'): void => {
+        const am = new Date(Date.now() - minuten * 60_000 + (versatz === 'Z' ? 0 : 7_200_000)).toISOString().replace(/\.\d+Z$/, versatz);
+        zweige.set(BRANCH, { commit: { id: id.repeat(40), timestamp: am }, basis: new Map(), geaendert: new Map() });
+      };
+
+      beforeEach(() => {
+        erfassungen = [];
+      });
+
+      it('älter als 30 Minuten: genau eine Meldung je Branch-Stand', async () => {
+        steht('a', 29);
+        expect(await zaehlen(ueberBranch)).toBe(0);
+        steht('a', 31, '+02:00');
+        expect(await zaehlen(ueberBranch)).toBe(1);
+        const { schluessel, daten, ...rest } = JSON.parse(gesendet('/intern/ereignis')[0]?.rumpf ?? '') as { schluessel: string; daten: { titel: string } };
+        expect([schluessel, Object.keys(daten), rest]).toEqual(['wissen.speichern-haengt', ['titel'], {}]);
+        expect(await zaehlen(ueberBranch)).toBe(0);
+        steht('b', 45);
+        expect(await zaehlen(ueberBranch)).toBe(1);
+        expect((await meldungen()).map((m) => m.schluessel)).toEqual(['a', 'b'].map((id) => `speichern-haengt:${id.repeat(40)}`));
+        expect((await pool.query('SELECT id FROM wissen.idee')).rows).toEqual([{ id: 'suche' }]);
+      });
+
+      it('nur im Weg branch', async () => {
+        steht('a', 60);
+        expect(await zaehlen()).toBe(0);
+        expect(await zaehlen(mitEinstellungen({ schreiben: 'aus' }))).toBe(0);
+      });
+
+      it('unlesbarer Zeitpunkt: keine Meldung, ein Hinweis, der Lauf geht weiter', async () => {
+        const protokoll = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+        try {
+          zweige.set(BRANCH, { commit: { id: 'a'.repeat(40), timestamp: 'gestern' }, basis: new Map(), geaendert: new Map() });
+          expect(await zaehlen(ueberBranch)).toBe(0);
+          expect(protokoll.mock.calls.flat()).toEqual([expect.stringContaining('nicht lesbar')]);
+        } finally {
+          protokoll.mockRestore();
+        }
+      });
+    });
   });
 
   it('„Ideen lesen“ scheitert als Ganzes: der Lauf endet, bevor etwas geschrieben wird', async () => {
@@ -315,6 +446,14 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
         await lauf();
         expect(await zeile()).toMatchObject({ stand: 'Nicht ausgereift', aktualisiert_am: new Date(AM) });
         expect((await pool.query("SELECT status FROM wissen.idee WHERE id = 'suche'")).rows).toEqual([{ status: 'nicht_ausgereift' }]);
+      });
+
+      it.each(STOERUNGEN)('%s: der Ersteller erfährt trotzdem von „Nicht ausgereift“, genau einmal', async (_, stoeren, beheben) => {
+        await pool.query("UPDATE wissen.idee SET erstellt_von_konto = 'konto-1'");
+        await scheitern(stoeren, beheben);
+        await lauf();
+        await lauf();
+        expect(gesendet('/intern/ereignis').map((a) => a.rumpf)).toEqual([expect.stringContaining('wissen.idee-zurueck')]);
       });
 
       it.each(STOERUNGEN)('%s und ein Mensch hat inzwischen den Text überarbeitet: die Zeile wird jünger', async (_, stoeren, beheben) => {

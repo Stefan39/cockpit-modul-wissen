@@ -11,9 +11,16 @@ import type { Paket } from '@stefan39/cockpit/installer/paket';
 
 export const COMMIT = 'a'.repeat(40);
 
-/** `wurzel` ist der Arbeitsbaum oder der Ordner eines früheren Stands (`test/fixtures/<version>`). */
-export function paketLesen(wurzel = '.'): Paket {
-  const lesen = (pfad: string): Buffer => readFileSync(path.join(wurzel, pfad));
+/**
+ * `wurzel` ist der Arbeitsbaum oder der Ordner eines früheren Stands (`test/fixtures/<version>`). `alsVersion` ersetzt die
+ * Version im Manifest: der Installer nimmt anderen Inhalt nur unter einer höheren an.
+ */
+export function paketLesen(wurzel = '.', alsVersion?: string): Paket {
+  const lesen = (pfad: string): Buffer => {
+    const inhalt = readFileSync(path.join(wurzel, pfad));
+    if (pfad !== 'cockpit-modul.yaml' || alsVersion === undefined) return inhalt;
+    return Buffer.from(inhalt.toString('utf8').replace(/^version: .*$/m, `version: ${alsVersion}`));
+  };
   const pfade = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: wurzel, encoding: 'utf8' })
     .split('\0')
     .filter((pfad) => pfad !== '' && existsSync(path.join(wurzel, pfad)))

@@ -1,18 +1,22 @@
 // @ts-check
 /**
  * n8n-Code-Knoten „Plan“: sammelt die Ausgaben der lesenden Knoten, ruft `planen` und gibt je Idee einen Schritt aus
- * (Commit mit fertigem Forgejo-Rumpf, Upsert, Quittung, Ereignisse). Alle Entscheidungen trifft `planen`. Im Weg `branch`
- * trägt ein eigenes Item davor die eine Anfrage mit allen Dateien; die Schritte haben dann keinen Commit.
+ * (Commit mit fertigem Forgejo-Rumpf, Upsert mit Meldungen, Quittung). Alle Entscheidungen trifft `planen`. Im Weg `branch`
+ * trägt ein eigenes Item davor die eine Anfrage mit allen Dateien; die Schritte haben dann keinen Commit. Steht der Branch zu
+ * lange, trägt ein eigenes Item die Meldung.
  */
-import { branchAnfrage, forgejoAnfrage, planen, repoDateienAus, schritte, upsertParameter } from '../abgleich.js';
+import { branchAnfrage, branchHaengt, forgejoAnfrage, planen, repoDateienAus, schritte, upsertParameter } from '../abgleich.js';
 
 /** @typedef {import('../abgleich.js').IdeeZeile} IdeeZeile */
 /** @typedef {import('../abgleich.js').Erfassung} Erfassung */
 /** @typedef {import('../abgleich.js').Entscheidung} Entscheidung */
 /** @typedef {import('../abgleich.js').Auftrag} Auftrag */
 
-/** Ein Schritt, an dem außer der gemeinsamen Anfrage nichts hängt. */
-const LEER = { idee: null, commit: null, upsert: null, quittung: null, ereignisse: [], rueckmeldung: null };
+/**
+ * Ein Schritt ohne Idee: für die gemeinsame Anfrage oder eine Meldung.
+ * @type {Omit<import('../abgleich.js').Schritt, 'idee'> & { idee: null }}
+ */
+const LEER = { idee: null, commit: null, upsert: null, quittung: null, meldungen: [], rueckmeldung: null };
 
 /**
  * @param {unknown} wert fehlt in älteren Einstellungen
@@ -43,7 +47,18 @@ function schreibwegAus(einstellungen) {
   throw new Error(`wissen-sync gestört: Branch lesen (HTTP ${String(status)}), nichts geschrieben`);
 }
 
+/**
+ * Die Meldung `speichern-haengt`, wenn der Branch (Weg `branch`) zu lange steht.
+ * @param {string} jetzt
+ */
+function haengtAus(jetzt) {
+  const { statusCode, body } = $('Schreib-Branch lesen').first().json;
+  if (statusCode !== 200) return { meldung: null, hinweis: null };
+  return branchHaengt(/** @type {{ commit?: unknown } | undefined} */ (body)?.commit, jetzt);
+}
+
 export function knoten() {
+  const jetzt = new Date().toISOString();
   const einstellungen = $('Einstellungen').first().json;
   const format = formatAus(einstellungen.format);
   const schreibweg = schreibwegAus(einstellungen);
@@ -63,17 +78,20 @@ export function knoten() {
   const antwort = $('Aufträge lesen').first().json;
   const body = /** @type {{ auftraege?: Auftrag[] }} */ (antwort.body ?? {});
   const auftraege = antwort.statusCode === 200 && Array.isArray(body.auftraege) ? body.auftraege : [];
-  const plan = planen({ repoDateien, ideen, erfassungen, entscheidungen, auftraege, format, schreibweg, jetzt: new Date().toISOString() });
+  const plan = planen({ repoDateien, ideen, erfassungen, entscheidungen, auftraege, format, schreibweg, jetzt });
+  const haengt = einstellungen.schreiben === 'branch' ? haengtAus(jetzt) : { meldung: null, hinweis: null };
+  if (haengt.hinweis !== null) plan.hinweise.push(haengt.hinweis);
   // Sichtbar in der Ausführung bzw. im Log von n8n: nur Pfad und Grund, keine Inhalte.
   for (const hinweis of plan.hinweise) console.log(`wissen-sync: ${hinweis}`); // eslint-disable-line no-console
   const ziel = { zweig: String(einstellungen.zweig), autorEmail: String(einstellungen.autorEmail) };
   /** @param {import('../abgleich.js').Schritt | typeof LEER} s @param {object | null} forgejo */
   const item = (s, forgejo) => ({
-    json: { ...s, forgejo, upsert_base64: upsertParameter(s.upsert), rueckmeldung_base64: upsertParameter(s.rueckmeldung) },
+    json: { ...s, forgejo, upsert_base64: upsertParameter(s.upsert, s.meldungen), rueckmeldung_base64: upsertParameter(s.rueckmeldung) },
   });
+  const ohneIdee = haengt.meldung === null ? [] : [item({ ...LEER, meldungen: [haengt.meldung] }, null)];
   if (schreibweg === 'branch' && plan.commits.length > 0) {
     const buendel = item(LEER, branchAnfrage(plan.commits, { ...ziel, schreibBranch: String(einstellungen.schreibBranch) }));
     return [buendel, ...schritte({ ...plan, commits: [] }).map((s) => item(s, null))];
   }
-  return schritte(plan).map((s) => item(s, s.commit === null ? null : forgejoAnfrage(s.commit, ziel)));
+  return [...ohneIdee, ...schritte(plan).map((s) => item(s, s.commit === null ? null : forgejoAnfrage(s.commit, ziel)))];
 }

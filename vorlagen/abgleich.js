@@ -43,6 +43,11 @@
  *   (sonst erst übernehmen, im nächsten Lauf eintragen) und nie neben einem Konflikt (E9).
  * - **Kein gültiges UTF-8** (`unlesbar`): die Datei ließe sich nicht verlustfrei zurückschreiben. Nichts wird geschrieben,
  *   weder Repo noch Zeile, keine Quittung, kein Ereignis; Hinweis. Die Zeile gilt nicht als verschwunden.
+ * - **Schreibweg** (`schreibweg`, COPI-281): `direkt` (Vorgabe) schreibt auf den Hauptzweig, alles Obige gilt so. Mit `branch`
+ *   stehen die Commits im Plan, was daraus folgt (Zeile, Quittung, Ereignis) aber nicht: das entsteht im Lauf, der die Datei
+ *   auf dem Hauptzweig sieht. `gesperrt` (Schreiben aus, oder der Branch steht noch) plant auch keine Commits. Rückmeldungen,
+ *   Änderungen aus dem Repo und Konflikte laufen in jedem Weg gleich. Trägt die Datei gegenüber der Zeile nur, was der Agent
+ *   selbst geschrieben hat, und gilt inzwischen etwas anderes, ist das kein Konflikt: erst nachziehen, im nächsten Lauf schreiben.
  * - **Datei verschwunden** → Zeile markiert (`geloescht_am`, `geloescht_von`), nie gelöscht.
  */
 
@@ -60,7 +65,7 @@
  * @typedef {{ id: string, vorgang_id: string, faehigkeit: string, schluessel: string, url: string, erledigt_am: string }} Auftrag
  * @typedef {{
  *   repoDateien: RepoDatei[], ideen: IdeeZeile[], erfassungen: Erfassung[], entscheidungen: Entscheidung[],
- *   auftraege?: Auftrag[], jetzt: string, format?: Format
+ *   auftraege?: Auftrag[], jetzt: string, format?: Format, schreibweg?: Schreibweg
  * }} Eingabe
  * @typedef {{ idee: string, pfad: string, inhalt: string, sha: string | null, neuer_sha: string, nachricht: string }} Commit
  * @typedef {{ idee: string, erfassung: string, vorgang_id: string }} Quittung
@@ -71,6 +76,7 @@
  * @typedef {{ idee: string, commit: Commit | null, upsert: IdeeZeile | null, quittung: Quittung | null, ereignisse: EreignisRumpf[], rueckmeldung: Rueckmeldung | null }} Schritt
  * @typedef {string | string[]} FrontmatterWert
  * @typedef {'standard' | 'wissensbasis'} Format
+ * @typedef {'direkt' | 'branch' | 'gesperrt'} Schreibweg
  */
 
 export const MODUL = 'wissen';
@@ -784,6 +790,29 @@ export function ticketsEintragen(inhalt, schluessel) {
 }
 
 /**
+ * Ob sich eine Datei vom Stand `sha` nur durch Schlüssel unterscheidet, die `ticketsEintragen` ergänzt hat: ohne die letzten
+ * Schlüssel muss genau der Blob von damals herauskommen.
+ * @param {string} inhalt
+ * @param {string[]} schluessel
+ * @param {string | null} sha
+ */
+function nurTicketsErgaenzt(inhalt, schluessel, sha) {
+  return schluessel.some((_, i) => {
+    const neu = schluessel.slice(i);
+    const liste = neu.join(', ');
+    const feld = `tickets: [${liste}]`;
+    return [
+      inhalt.replace(new RegExp(`^---(\r\n|\r|\n)tickets: \\[${liste}\\]\\1---\\1`), ''),
+      inhalt.replace(new RegExp(`^tickets: \\[${liste}\\](\r\n|\r|\n)`, 'm'), ''),
+      inhalt.replace(feld, 'tickets: []'),
+      inhalt.replace(feld, 'tickets:'),
+      inhalt.replace(`, ${liste}]`, ']'),
+      inhalt.replace(new RegExp(`^[ \\t]*- (${neu.join('|')})(\r\n|\r|\n)`, 'gm'), ''),
+    ].some((davor) => blobSha(davor) === sha);
+  });
+}
+
+/**
  * Die Schlüssel erledigter Aufträge „Ticket erzeugen“ je Idee, ältester zuerst. Die API liefert jüngste zuerst.
  * @param {Auftrag[]} auftraege
  */
@@ -970,20 +999,39 @@ function verlaufEintrag(e) {
 const VERLAUF_ENTSCHEIDUNG = /^- (\d{4}-\d{2}-\d{2}T[0-9:.]+Z) · Entscheidung(?:: ([a-z_]+)| zurückgenommen)(?: · .*)?$/;
 
 /**
- * Der Stand, den das Repo zuletzt übernommen hat: die letzte Zeile `- <am> · Entscheidung: <wert> …` oder
- * `- <am> · Entscheidung zurückgenommen` im (ungekürzten) Abschnitt `## Verlauf`; `null`, wenn es keine gibt.
+ * Die Zeilen `- <am> · Entscheidung: <wert> …` und `- <am> · Entscheidung zurückgenommen` im Abschnitt `## Verlauf`.
  * @param {string | null} verlauf
- * @returns {{ am: string, wert: string | null } | null} `wert: null` = zurückgenommen, keine Entscheidung gilt
+ * @returns {{ am: string, wert: string | null }[]} `wert: null` = zurückgenommen
+ */
+function entscheidungsEintraege(verlauf) {
+  return (verlauf ?? '').split('\n').flatMap((zeile) => {
+    const t = VERLAUF_ENTSCHEIDUNG.exec(zeile);
+    return t === null ? [] : [{ am: t[1] ?? '', wert: t[2] ?? null }];
+  });
+}
+
+/**
+ * Der Stand, den das Repo zuletzt übernommen hat: der letzte Eintrag im (ungekürzten) Abschnitt `## Verlauf`; `null`, wenn es
+ * keinen gibt.
+ * @param {string | null} verlauf
  */
 function letzteEntscheidung(verlauf) {
-  if (verlauf === null) return null;
-  /** @type {{ am: string, wert: string | null } | null} */
-  let letzte = null;
-  for (const zeile of verlauf.split('\n')) {
-    const t = VERLAUF_ENTSCHEIDUNG.exec(zeile);
-    if (t !== null) letzte = { am: t[1] ?? '', wert: t[2] ?? null };
-  }
-  return letzte;
+  return entscheidungsEintraege(verlauf).at(-1) ?? null;
+}
+
+/**
+ * Ob die Datei die geltende Entscheidung `e` neu trägt: als letzten Eintrag, den die gespeicherte Zeile noch nicht hat. Gilt
+ * sie nur wieder, weil eine spätere zurückgenommen wurde, ist sie nicht neu.
+ * @param {IdeeZeile | undefined} alt
+ * @param {string | null} verlauf ungekürzt, aus der Datei
+ * @param {Entscheidung} e
+ */
+function neuEntschieden(alt, verlauf, e) {
+  /** @param {{ am: string, wert: string | null } | null | undefined} eintrag */
+  const istE = (eintrag) => eintrag?.am === e.am && eintrag.wert === e.wert;
+  const [davor, zuletzt, letzte] = [-3, -2, -1].map((i) => entscheidungsEintraege(verlauf).at(i));
+  const giltWieder = zuletzt?.wert === null && davor !== undefined && davor.wert !== null && davor.am > e.am;
+  return istE(letzte) && !istE(letzteEntscheidung(alt?.verlauf ?? null)) && !giltWieder;
 }
 
 /**
@@ -1149,6 +1197,12 @@ function neueFelder(format, { titel, beschreibung, bereich, id, erfassung, tag }
 export function planen(eingabe) {
   const jetzt = eingabe.jetzt ?? new Date().toISOString();
   const format = eingabe.format ?? 'standard';
+  const schreibweg = eingabe.schreibweg ?? 'direkt';
+  /** @param {Commit} commit @returns {boolean} ob der Stand mit diesem Lauf auf dem Hauptzweig ist */
+  const schreiben = (commit) => {
+    if (schreibweg !== 'gesperrt') plan.commits.push(commit);
+    return schreibweg === 'direkt';
+  };
   const ideen = eingabe.ideen ?? [];
   const erfassungen = [...(eingabe.erfassungen ?? [])].sort((a, b) => Number(a.id) - Number(b.id));
   /** @type {string[]} */
@@ -1236,7 +1290,7 @@ export function planen(eingabe) {
       beschreibung === '' ? '' : `\n${rumpfMaskieren(beschreibung)}\n`,
     );
     const neu = { pfad, sha: blobSha(inhalt), inhalt };
-    plan.commits.push({
+    const imHauptzweig = schreiben({
       idee: id,
       pfad,
       inhalt,
@@ -1244,6 +1298,7 @@ export function planen(eingabe) {
       neuer_sha: neu.sha,
       nachricht: nachricht(titel, 'Idee %t aus dem Cockpit übernommen', `Im Cockpit erfasst (Erfassung ${e.id}); der Abgleich legt jede Erfassung als Datei an, damit sie im Repo weitergeführt wird.`),
     });
+    if (!imHauptzweig) continue;
     plan.upserts.push(zeileAusDatei(neu, id, undefined, e.von.id));
     plan.quittungen.push({ idee: id, erfassung: e.id, vorgang_id: id });
     plan.ereignisse.push({ idee: id, rumpf: { schluessel: `${MODUL}.idee-neu`, daten: { titel: ereignisTitel(titel), idee: id } } });
@@ -1278,6 +1333,16 @@ export function planen(eingabe) {
     const unveraendert = alt !== undefined && alt.blob_sha !== null && alt.blob_sha === ausRepo.blob_sha && alt.geloescht_am === null;
 
     const schluessel = tickets.get(id);
+    const ersteller = ausRepo.erstellt_von_konto;
+    const zurueckMelden = () => {
+      if (ersteller === null) return;
+      plan.ereignisse.push({ idee: id, rumpf: { schluessel: `${MODUL}.idee-zurueck`, betrifft: ersteller, daten: { titel: ereignisTitel(ausRepo.titel), idee: id } } });
+    };
+    // Über den Branch kam nur, was der Agent schrieb, und im Cockpit gilt schon etwas anderes: erst nachziehen.
+    const nurEigenes =
+      schreibweg !== 'direkt' && aktion !== null && alt !== undefined && !unveraendert &&
+      (eigeneEintraege(alt, ausRepo, verlauf) || (unberuehrt(alt, ausRepo, ausRepo.verlauf, undefined) && nurTicketsErgaenzt(d.inhalt, schluessel ?? [], alt.blob_sha)));
+    if (nurEigenes) aktion = null;
     /** @param {string} inhalt */
     const mitTickets = (inhalt) => {
       if (schluessel === undefined) return null;
@@ -1309,17 +1374,13 @@ export function planen(eingabe) {
       } else {
         continue;
       }
-      plan.commits.push({ idee: id, pfad: d.pfad, inhalt, sha: d.sha, neuer_sha: neu.sha, nachricht: nachricht(ausRepo.titel, betreff, warum) });
-      // Nur die Entscheidung übertragen ist keine Änderung der Idee; eine Rücknahme braucht wieder einen Menschen.
-      plan.upserts.push({ ...zeileAusDatei(neu, id, alt, ausRepo.erstellt_von_konto), ...(aktion.zurueck ? {} : { still: true }) });
-      const ersteller = ausRepo.erstellt_von_konto;
-      if (!aktion.zurueck && ae?.wert === 'nicht_ausgereift' && ersteller !== null) {
-        plan.ereignisse.push({ idee: id, rumpf: { schluessel: `${MODUL}.idee-zurueck`, betrifft: ersteller, daten: { titel: ereignisTitel(ausRepo.titel), idee: id } } });
+      if (schreiben({ idee: id, pfad: d.pfad, inhalt, sha: d.sha, neuer_sha: neu.sha, nachricht: nachricht(ausRepo.titel, betreff, warum) })) {
+        // Nur die Entscheidung übertragen ist keine Änderung der Idee; eine Rücknahme braucht wieder einen Menschen.
+        plan.upserts.push({ ...zeileAusDatei(neu, id, alt, ersteller), ...(aktion.zurueck ? {} : { still: true }) });
+        if (!aktion.zurueck && ae?.wert === 'nicht_ausgereift') zurueckMelden();
+        continue;
       }
-      continue;
-    }
-
-    if (aktion !== null && ausRepo.status !== aktion.ziel) {
+    } else if (aktion !== null && ausRepo.status !== aktion.ziel) {
       const marke = `${ausRepo.blob_sha ?? d.sha}|${aktion.marke}`.slice(0, 200);
       plan.konflikte.push({ idee: id, pfad: d.pfad, grund: `Datei im Repo geändert, Stand „${aktion.ziel}“ aus dem Cockpit (${aktion.marke}) noch nicht übernommen` });
       if (alt?.konflikt !== marke) {
@@ -1339,21 +1400,24 @@ export function planen(eingabe) {
       const neu = { pfad: d.pfad, sha: blobSha(eingetragen.inhalt), inhalt: eingetragen.inhalt };
       const betreff = `%t Ticket ${eingetragen.neu.join(', ')} eingetragen`;
       const warum = 'Im Cockpit wurde zu dieser Idee ein Ticket erzeugt; der Schlüssel steht damit auch im Repo.';
-      plan.commits.push({ idee: id, pfad: d.pfad, inhalt: neu.inhalt, sha: d.sha, neuer_sha: neu.sha, nachricht: nachricht(ausRepo.titel, betreff, warum) });
-      plan.upserts.push(zeileAusDatei(neu, id, alt, ausRepo.erstellt_von_konto));
-      continue;
+      if (schreiben({ idee: id, pfad: d.pfad, inhalt: neu.inhalt, sha: d.sha, neuer_sha: neu.sha, nachricht: nachricht(ausRepo.titel, betreff, warum) })) {
+        plan.upserts.push(zeileAusDatei(neu, id, alt, ersteller));
+        continue;
+      }
     }
 
     if (alt === undefined || !zeileGleich(alt, ausRepo)) {
       // Nachziehen ohne Zutun eines Menschen: dieselbe Datei wird anders gelesen (Update), aufgelöste Konfliktmarke, oder
       // der Commit steht schon im Repo (seine Antwort oder das Speichern ging verloren).
-      let still = alt !== undefined && (ungeaendert(alt, ausRepo) || (alt.konflikt !== null && unberuehrt(alt, ausRepo, ausRepo.verlauf, e?.wert)));
+      let still = alt !== undefined && (nurEigenes || ungeaendert(alt, ausRepo) || (alt.konflikt !== null && unberuehrt(alt, ausRepo, ausRepo.verlauf, e?.wert)));
       if (!still && alt !== undefined && e !== undefined && ausRepo.status === e.wert && letzte?.am === e.am && letzte?.wert === e.wert) {
         const davor = verlaufOhneEintrag(verlauf, e);
         still = davor !== undefined && unberuehrt(alt, ausRepo, davor, e.wert);
       }
       plan.upserts.push({ ...ausRepo, ...(still ? { still } : {}) });
     }
+    // Im direkten Weg meldet schon der Lauf, der die Entscheidung schreibt.
+    if (schreibweg !== 'direkt' && e?.wert === 'nicht_ausgereift' && neuEntschieden(alt, verlauf, e)) zurueckMelden();
     // Ohne Zeile wurde nie gemeldet (erst speichern, dann melden). Eine Erfassung aus dem Cockpit, deren Speichern scheiterte,
     // wird hier nachgeholt, auch im ersten Lauf.
     if (alt === undefined && ausRepo.status === 'offen' && (!ersterLauf || kontoNachPfad.has(d.pfad))) {
@@ -1401,6 +1465,26 @@ function unberuehrt(alt, neu, verlauf, entschieden) {
 }
 
 /**
+ * Trägt `neu` (aus der Datei) gegenüber der gespeicherten Zeile nur Einträge, die der Agent selbst an den Verlauf gehängt hat,
+ * und den Status dazu? Welche Entscheidung das war, muss nicht mehr gelten.
+ * @param {IdeeZeile} alt
+ * @param {IdeeZeile} neu
+ * @param {string | null} verlauf ungekürzt, aus der Datei
+ */
+function eigeneEintraege(alt, neu, verlauf) {
+  const letzte = letzteEntscheidung(verlauf);
+  if (letzte === null || neu.status !== (letzte.wert ?? 'offen') || !unberuehrt(alt, neu, alt.verlauf, neu.status)) return false;
+  const zeilen = (verlauf ?? '').trimEnd().split('\n');
+  for (let i = zeilen.length - 1; i >= 0; i -= 1) {
+    const zeile = zeilen[i] ?? '';
+    if (VERLAUF_ENTSCHEIDUNG.test(zeile)) {
+      if (kappen(zeilen.slice(0, i).join('\n')) === (alt.verlauf?.trimEnd() ?? null)) return true;
+    } else if (!zeile.startsWith('  >')) return false;
+  }
+  return false;
+}
+
+/**
  * Bündelt einen Plan je Idee. Die Rückmeldung schreibt der Workflow zuerst und für sich; dann je Idee Commit, Upsert,
  * Quittung, Ereignisse. Ein Bündel, dessen Commit scheitert, endet dort — die Zeile bleibt alt (bis auf die Rückmeldung), die
  * Erfassung offen, der nächste Lauf plant neu.
@@ -1428,18 +1512,43 @@ export function schritte(plan) {
 }
 
 /**
- * Der Rumpf für Forgejo `POST /api/v1/repos/<owner>/<repo>/contents` (mehrere Dateien in einem Commit, hier genau eine):
- * `create` für eine neue Datei, `update` mit dem bisherigen Blob-SHA — hat ein Mensch die Datei inzwischen geändert, lehnt
- * Forgejo ab und nichts wird überschrieben.
+ * Der Rumpf für Forgejo `POST /api/v1/repos/<owner>/<repo>/contents`, ein Commit mit allen Dateien: `create` für eine neue
+ * Datei, `update` mit dem bisherigen Blob-SHA — hat ein Mensch die Datei inzwischen geändert, lehnt Forgejo ab und nichts
+ * wird überschrieben.
+ * @param {Commit[]} commits
+ * @param {string} message
+ * @param {{ zweig: string, autorEmail: string }} einstellungen
+ */
+function anfrage(commits, message, einstellungen) {
+  const person = { name: AGENT, email: einstellungen.autorEmail };
+  const files = commits.map((commit) => {
+    /** @type {{ operation: string, path: string, content: string, sha?: string }} */
+    const datei = { operation: commit.sha === null ? 'create' : 'update', path: commit.pfad, content: textNachBase64(commit.inhalt) };
+    if (commit.sha !== null) datei.sha = commit.sha;
+    return datei;
+  });
+  return { branch: einstellungen.zweig, message, author: person, committer: person, files };
+}
+
+/**
+ * Die Anfrage für eine Datei auf den Hauptzweig.
  * @param {Commit} commit
  * @param {{ zweig: string, autorEmail: string }} einstellungen
  */
 export function forgejoAnfrage(commit, einstellungen) {
-  const person = { name: AGENT, email: einstellungen.autorEmail };
-  /** @type {{ operation: string, path: string, content: string, sha?: string }} */
-  const datei = { operation: commit.sha === null ? 'create' : 'update', path: commit.pfad, content: textNachBase64(commit.inhalt) };
-  if (commit.sha !== null) datei.sha = commit.sha;
-  return { branch: einstellungen.zweig, message: commit.nachricht, author: person, committer: person, files: [datei] };
+  return anfrage([commit], commit.nachricht, einstellungen);
+}
+
+/**
+ * Die eine Anfrage für alle Dateien eines Laufs auf den neuen Branch `schreibBranch`, ausgehend vom Hauptzweig. Gibt es den
+ * Branch schon, lehnt Forgejo ab.
+ * @param {Commit[]} commits mindestens einer
+ * @param {{ zweig: string, schreibBranch: string, autorEmail: string }} ziel
+ */
+export function branchAnfrage(commits, ziel) {
+  const einzeln = commits.length === 1 ? commits[0]?.nachricht : undefined;
+  const gemeinsam = `wissen(ideen): ${String(commits.length)} Änderungen aus dem Cockpit übernommen\n\nWarum: Im Cockpit erfasst, entschieden oder als Ticket beauftragt; der Abgleich bündelt alles aus einem Lauf in einem Commit.`;
+  return { ...anfrage(commits, einzeln ?? gemeinsam, ziel), new_branch: ziel.schreibBranch };
 }
 
 /**

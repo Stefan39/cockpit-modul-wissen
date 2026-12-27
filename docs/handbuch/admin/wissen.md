@@ -46,7 +46,8 @@ erzeugte Links bleiben. Zurückziehen lässt sich ein Auftrag, bis der Agent des
 
 Erfasst jemand etwas, das nicht ins Repo soll (doppelt, aus Versehen), sehen Sie es auf der Modulseite im Kasten „Offene
 Erfassungen anderer“ und können es **verwerfen**, solange der Assistent es noch nicht übernommen hat. Es wird markiert, nicht
-gelöscht, und protokolliert.
+gelöscht, und protokolliert. Lässt Ihr Betrieb Änderungen am Repo vorher prüfen, kann die Datei schon unterwegs sein, solange die
+Erfassung noch im Kasten steht: dann erscheint die Idee trotzdem in der Liste, und Sie löschen die Datei im Repo.
 
 ## Meldungen
 

@@ -93,7 +93,7 @@ describe('Vorlage wissen-sync', () => {
       'httpHeaderAuth:Webhook wissen-sync',
       'postgres:Cockpit DB wissen-sync',
     ]);
-    for (const name of ['Forgejo Ordner lesen', 'Datei lesen', 'Forgejo schreiben']) {
+    for (const name of ['Schreib-Branch lesen', 'Forgejo Ordner lesen', 'Datei lesen', 'Forgejo schreiben']) {
       expect(knoten(name).credentials).toEqual({ httpHeaderAuth: { name: 'Forgejo wissen-sync' } });
     }
     for (const name of ['Erfassungen lesen', 'Entscheidungen lesen', 'Aufträge lesen', 'Quittieren', 'Ereignis senden']) {
@@ -114,6 +114,9 @@ describe('Vorlage wissen-sync', () => {
       zweig: 'main',
       cockpitUrl: 'https://cockpit.example',
       autorEmail: 'wissen-sync@example.invalid',
+      schreiben: 'direkt',
+      schreibBranch: 'chat/cockpit-ideen',
+      format: 'standard',
     });
   });
 

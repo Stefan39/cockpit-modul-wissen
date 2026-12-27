@@ -9,6 +9,7 @@ import {
   bereichAusErfassung,
   bereichAusRepo,
   blobSha,
+  branchAnfrage,
   ereignisTitel,
   felderSetzen,
   forgejoAnfrage,
@@ -81,6 +82,30 @@ function nichtsZuTun(plan: Plan): void {
   expect(plan.quittungen).toEqual([]);
   expect(plan.upserts).toEqual([]);
 }
+
+describe('branchAnfrage: ein Commit mit allen Dateien auf einen neuen Branch', () => {
+  const ziel = { zweig: 'main', schreibBranch: 'chat/cockpit-ideen', autorEmail: 'wissen-sync@example.invalid' };
+  const start = eingabe({ erfassungen: [erfassung('3', { titel: 'Erste' }), erfassung('4', { titel: 'Zweite' })] });
+
+  it('mehrere Dateien: gemeinsame Nachricht; eine Datei: ihre eigene', () => {
+    const { commits, ...rest } = planen({ ...start, schreibweg: 'branch' });
+    expect([rest.upserts, rest.quittungen, rest.ereignisse]).toEqual([[], [], []]);
+    const person = { name: 'wissen-sync', email: ziel.autorEmail };
+    expect(branchAnfrage(commits, ziel)).toEqual({
+      branch: 'main',
+      new_branch: 'chat/cockpit-ideen',
+      message: expect.stringMatching(/^wissen\(ideen\): 2 Änderungen aus dem Cockpit übernommen\n\nWarum: [^\n]+$/) as string,
+      author: person,
+      committer: person,
+      files: commits.map((c) => ({ operation: 'create', path: c.pfad, content: textNachBase64(c.inhalt) })),
+    });
+    expect(branchAnfrage(commits.slice(0, 1), ziel)).toMatchObject({ message: commits[0]?.nachricht });
+  });
+
+  it('gesperrt: auch keine Commits', () => {
+    nichtsZuTun(planen({ ...start, schreibweg: 'gesperrt' }));
+  });
+});
 
 describe('Hilfen', () => {
   it('blobSha rechnet wie git hash-object, auch mit Umlauten', () => {

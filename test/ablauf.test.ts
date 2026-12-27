@@ -10,13 +10,26 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { testDatenbankUrl } from '@stefan39/cockpit/testen/testdatenbank';
 import { frontmatterLesen } from '../vorlagen/abgleich.js';
 import { VORLAGE_DATEI } from '../scripts/vorlage-bauen.mjs';
-import { antwort, forgejo } from './forgejo.js';
+import { antwort, forgejo, uebernehmenUndLoeschen, type Zweige } from './forgejo.js';
 import { ideenLeeren } from './hilfen.js';
 import { instanzAnlegen, type Instanz } from './instanz.js';
 import { ausfuehren, type Anfrage, type Antwort, type Workflow } from './n8n.js';
 import { paketLesen } from './paket.js';
 
 const workflow = JSON.parse(readFileSync(VORLAGE_DATEI, 'utf8')) as Workflow;
+
+/** Die Vorlage mit anderen Werten im Knoten „Einstellungen“. */
+function mitEinstellungen(werte: Record<string, string>): Workflow {
+  const kopie = structuredClone(workflow);
+  const knoten = kopie.nodes.find((k) => k.name === 'Einstellungen');
+  const felder = (knoten?.parameters.assignments as { assignments: { name: string; value: string }[] }).assignments;
+  for (const [name, value] of Object.entries(werte)) {
+    const feld = felder.find((f) => f.name === name);
+    if (feld === undefined) throw new Error(`Einstellung ${name} fehlt`);
+    feld.value = value;
+  }
+  return kopie;
+}
 
 describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
   let instanz: Instanz;
@@ -27,6 +40,9 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
   let antwortVerloren: boolean;
   let vorDemSchreiben: (() => void) | undefined;
   let dateien: Map<string, string>;
+  let zweige: Zweige;
+  /** Antwort von Forgejo statt der nachgestellten; `undefined` = die nachgestellte. */
+  let forgejoStatt: ((anfrage: Anfrage) => Antwort | undefined) | undefined;
   let erfassungen: unknown[];
   let auftraege: () => Antwort;
   let anfragen: Anfrage[];
@@ -38,10 +54,12 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
     const pfad = anfrage.url.pathname;
     return Promise.resolve().then(() => {
       if (anfrage.url.hostname === 'forgejo.example') {
-        if (anfrage.methode !== 'POST') return forgejo(dateien, anfrage);
+        const statt = forgejoStatt?.(anfrage);
+        if (statt !== undefined) return statt;
+        if (anfrage.methode !== 'POST') return forgejo(dateien, anfrage, zweige);
         if (commitAbgelehnt) return antwort({}, 409);
         vorDemSchreiben?.();
-        const geschrieben = forgejo(dateien, anfrage);
+        const geschrieben = forgejo(dateien, anfrage, zweige);
         // Der Commit ist im Repo, die Antwort kommt nicht an.
         return antwortVerloren ? antwort({}, 502) : geschrieben;
       }
@@ -57,8 +75,8 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
     return (await agent.query<Record<string, unknown>>(query, parameter)).rows;
   }
 
-  const lauf = (): Promise<Set<string>> =>
-    ausfuehren(workflow, { http, sql, lauf: '1', wirftGanz });
+  const lauf = (vorlage = workflow): Promise<Set<string>> =>
+    ausfuehren(vorlage, { http, sql, lauf: '1', wirftGanz });
   const gesendet = (teil: string): Anfrage[] => anfragen.filter((a) => a.url.pathname.includes(teil));
 
   beforeAll(async () => {
@@ -74,6 +92,8 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
     commitAbgelehnt = false;
     antwortVerloren = false;
     vorDemSchreiben = undefined;
+    zweige = new Map();
+    forgejoStatt = undefined;
     dateien = new Map([['ideen/suche.md', '---\ntitle: Suche\nstatus: planned\n---\n\nText.\n']]);
     erfassungen = [];
     anfragen = [];
@@ -350,6 +370,312 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
         expect(await marke()).toBeNull();
         expect((await zeile()).aktualisiert_am).not.toEqual(stehtSeit);
       });
+    });
+  });
+
+  describe('Schreibweg', () => {
+    const BRANCH = 'chat/cockpit-ideen';
+    const OFFEN = '---\ntitle: Suche\nstatus: open\n---\n\nText.\n';
+    const AM = '2026-12-24T08:00:00.000Z';
+    const SPAETER = '2026-12-24T09:30:00.000Z';
+    const ueberBranch = mitEinstellungen({ schreiben: 'branch' });
+    const nurLesen = mitEinstellungen({ schreiben: 'aus' });
+
+    const gilt = (...liste: { wert: string; id?: string; am?: string; begruendung?: string }[]): void => {
+      entscheidungen = () => antwort({ entscheidungen: liste.map((e) => ({ id: 'suche', von: 'Erika Beispiel', am: AM, begruendung: null, ...e })) });
+    };
+    const insRepo = (): Anfrage[] => gesendet('/repos/').filter((a) => a.methode === 'POST');
+    const gemeldet = (): string[] =>
+      gesendet('/intern/ereignis').map((a) => (JSON.parse(a.rumpf ?? '') as { schluessel: string }).schluessel);
+    const zeile = async (id = 'suche'): Promise<Record<string, unknown> | undefined> =>
+      (await pool.query<Record<string, unknown>>('SELECT status, entscheidung, verlauf, konflikt, aktualisiert_am FROM wissen.idee WHERE id = $1', [id])).rows[0];
+    const uebernehmen = (): boolean => uebernehmenUndLoeschen(dateien, zweige, BRANCH);
+    const nichtsMehr = async (): Promise<void> => {
+      anfragen = [];
+      await lauf(ueberBranch);
+      expect(anfragen.filter((a) => a.methode === 'POST')).toEqual([]);
+    };
+
+    beforeEach(async () => {
+      dateien.set('ideen/suche.md', OFFEN);
+      auftraege = () => antwort({ auftraege: [] });
+      await lauf();
+      await pool.query("UPDATE wissen.idee SET aktualisiert_am = '2026-12-01T00:00:00Z', erstellt_von_konto = 'konto-1'");
+      anfragen = [];
+    });
+
+    it('branch: ein Commit mit allen Dateien; Zeile, Quittung und Meldung erst, wenn er auf dem Hauptzweig steht', async () => {
+      erfassungen = [neueErfassung];
+      gilt({ wert: 'geplant' });
+      await lauf(ueberBranch);
+      expect(insRepo()).toHaveLength(1);
+      expect(JSON.parse(insRepo()[0]?.rumpf ?? '')).toMatchObject({
+        branch: 'main',
+        new_branch: BRANCH,
+        message: expect.stringMatching(/^wissen\(ideen\): 2 Änderungen aus dem Cockpit übernommen\n\nWarum: [^\n]+$/) as string,
+        files: [
+          { operation: 'create', path: 'ideen/neu.md' },
+          { operation: 'update', path: 'ideen/suche.md' },
+        ],
+      });
+      expect(dateien.get('ideen/suche.md')).toBe(OFFEN);
+      expect(await zeile()).toMatchObject({ status: 'offen', entscheidung: 'geplant', verlauf: null });
+      expect(await zeile('neu')).toBeUndefined();
+      expect([gesendet('/uebernommen'), gemeldet()]).toEqual([[], []]);
+
+      // Der Branch steht noch: nichts ins Repo, Entscheidungen weiter in die Liste, Änderungen aus dem Repo weiter in die Zeile.
+      anfragen = [];
+      dateien.set('ideen/andere.md', OFFEN.replace('Suche', 'Andere'));
+      gilt({ wert: 'verworfen', am: SPAETER });
+      await lauf(ueberBranch);
+      expect(insRepo()).toEqual([]);
+      expect(await zeile()).toMatchObject({ status: 'offen', entscheidung: 'verworfen' });
+      expect(await zeile('andere')).toMatchObject({ status: 'offen' });
+      expect([gesendet('/uebernommen'), gemeldet()]).toEqual([[], ['wissen.idee-neu']]);
+
+      gilt({ wert: 'geplant' });
+      expect(uebernehmen()).toBe(true);
+      anfragen = [];
+      await lauf(ueberBranch);
+      expect(insRepo()).toEqual([]);
+      expect(await zeile()).toMatchObject({ status: 'geplant', aktualisiert_am: new Date('2026-12-01T00:00:00Z') });
+      expect(await zeile('neu')).toMatchObject({ status: 'offen' });
+      expect(gesendet('/uebernommen')).toHaveLength(1);
+      expect(gemeldet()).toEqual(['wissen.idee-neu']);
+      erfassungen = [];
+      await nichtsMehr();
+    });
+
+    it('branch: eine einzelne Datei behält ihre eigene Nachricht', async () => {
+      gilt({ wert: 'verworfen' });
+      await lauf(ueberBranch);
+      expect((JSON.parse(insRepo()[0]?.rumpf ?? '') as { message: string }).message).toMatch(/^wissen\(ideen\): „Suche“ verworfen\n\nWarum: /);
+    });
+
+    it('branch: fragt den Branch ab, bevor es den Ordner liest; direkt und aus fragen nur die Version', async () => {
+      const reihenfolge = (): string[] => anfragen.slice(0, 2).map((a) => a.url.pathname);
+      await lauf(ueberBranch);
+      expect(reihenfolge()).toEqual(['/api/v1/repos/beispiel/wissen-test/branches/chat/cockpit-ideen', '/api/v1/repos/beispiel/wissen-test/contents/ideen']);
+      for (const vorlage of [workflow, nurLesen]) {
+        anfragen = [];
+        await lauf(vorlage);
+        expect(reihenfolge()).toEqual(['/api/v1/version', '/api/v1/repos/beispiel/wissen-test/contents/ideen']);
+      }
+    });
+
+    it('branch: schon übernommen, aber noch nicht gelöscht: der Lauf zieht nach und meldet, danach nicht noch einmal', async () => {
+      gilt({ wert: 'nicht_ausgereift', begruendung: 'Mehr Details.' });
+      await lauf(ueberBranch);
+      const steht = zweige.get(BRANCH);
+      uebernehmen();
+      if (steht !== undefined) zweige.set(BRANCH, steht);
+      await lauf(ueberBranch);
+      zweige.clear();
+      await lauf(ueberBranch);
+      expect(await zeile()).toMatchObject({ status: 'nicht_ausgereift' });
+      expect(gemeldet()).toEqual(['wissen.idee-zurueck']);
+    });
+
+    it.each([['branch'], ['direkt']])('%s: „Nicht ausgereift“ meldet dem Ersteller genau einmal', async (schreiben) => {
+      const vorlage = mitEinstellungen({ schreiben });
+      gilt({ wert: 'nicht_ausgereift', begruendung: 'Mehr Details.' });
+      await lauf(vorlage);
+      await lauf(vorlage);
+      expect(gemeldet()).toHaveLength(schreiben === 'branch' ? 0 : 1);
+      if (schreiben === 'branch') uebernehmen();
+      await lauf(vorlage);
+      await lauf(vorlage);
+      // Auch eine spätere Änderung von Hand meldet nicht noch einmal.
+      dateien.set('ideen/suche.md', (dateien.get('ideen/suche.md') ?? '').replace('Text.', 'Überarbeitet.'));
+      await lauf(vorlage);
+      expect(gesendet('/intern/ereignis').map((a) => JSON.parse(a.rumpf ?? '') as unknown)).toEqual([
+        { schluessel: 'wissen.idee-zurueck', betrifft: 'konto-1', daten: { titel: 'Suche', idee: 'suche' } },
+      ]);
+    });
+
+    it('branch: gilt „Nicht ausgereift“ nur wieder, weil eine spätere Entscheidung zurückgenommen wurde, wird nicht erneut gemeldet', async () => {
+      const N = { wert: 'nicht_ausgereift', begruendung: 'Mehr Details.' };
+      for (const e of [N, { wert: 'geplant', am: SPAETER }, N]) {
+        gilt(e);
+        await lauf(ueberBranch);
+        expect(uebernehmen()).toBe(true);
+        await lauf(ueberBranch);
+      }
+      expect(dateien.get('ideen/suche.md')).toContain('Entscheidung zurückgenommen');
+      expect(await zeile()).toMatchObject({ status: 'nicht_ausgereift' });
+      expect(gemeldet()).toEqual(['wissen.idee-zurueck']);
+    });
+
+    it('branch: Rücknahme, während der Branch steht: am Ende ist die Idee in der Datei wieder offen, ohne Meldung', async () => {
+      gilt({ wert: 'nicht_ausgereift', begruendung: 'Mehr Details.' });
+      await lauf(ueberBranch);
+      gilt();
+      await lauf(ueberBranch);
+      expect(uebernehmen()).toBe(true);
+      await lauf(ueberBranch);
+      await lauf(ueberBranch);
+      expect(uebernehmen()).toBe(true);
+      await lauf(ueberBranch);
+      expect(dateien.get('ideen/suche.md')).toMatch(/\nstatus: open\n[\s\S]*Entscheidung zurückgenommen\n$/);
+      expect(await zeile()).toMatchObject({ status: 'offen', entscheidung: null, konflikt: null });
+      expect(gemeldet()).toEqual([]);
+      await nichtsMehr();
+    });
+
+    it('branch: neue Entscheidung, während der Branch steht: am Ende steht sie in der Datei, die Zeile bleibt so alt wie sie', async () => {
+      gilt({ wert: 'geplant' });
+      await lauf(ueberBranch);
+      gilt({ wert: 'nicht_ausgereift', am: SPAETER, begruendung: 'Doch nicht.' });
+      await lauf(ueberBranch);
+      expect(uebernehmen()).toBe(true);
+      await lauf(ueberBranch);
+      await lauf(ueberBranch);
+      expect(uebernehmen()).toBe(true);
+      await lauf(ueberBranch);
+      expect(dateien.get('ideen/suche.md')).toMatch(/\nstatus: immature\n[\s\S]*Entscheidung: geplant[\s\S]*Entscheidung: nicht_ausgereift · Erika Beispiel\n {2}> Doch nicht\.\n$/);
+      expect(await zeile()).toMatchObject({ status: 'nicht_ausgereift', konflikt: null, aktualisiert_am: new Date('2026-12-01T00:00:00Z') });
+      expect(gemeldet()).toEqual(['wissen.idee-zurueck']);
+      await nichtsMehr();
+    });
+
+    it.each([
+      ['neues Feld', OFFEN],
+      ['Liste in Klammern', OFFEN.replace('status: open', 'status: open\ntickets: [ABC-1]')],
+      ['Blockliste', OFFEN.replace('status: open', 'status: open\ntickets:\n  - ABC-1')],
+    ])('branch: neue Entscheidung, während ein Ticketschlüssel auf dem Branch liegt (%s): kein Konflikt', async (_, inhalt) => {
+      dateien.set('ideen/suche.md', inhalt);
+      await lauf(ueberBranch);
+      auftraege = () => antwort({ auftraege: [{ id: '7', vorgang_id: 'suche', faehigkeit: 'ticket', schluessel: 'ABC-7', url: 'https://beispiel.atlassian.net/browse/ABC-7', erledigt_am: AM }] });
+      await lauf(ueberBranch);
+      gilt({ wert: 'verworfen', am: SPAETER });
+      expect(uebernehmen()).toBe(true);
+      await lauf(ueberBranch);
+      await lauf(ueberBranch);
+      expect(uebernehmen()).toBe(true);
+      await lauf(ueberBranch);
+      expect(dateien.get('ideen/suche.md')).toMatch(/\nstatus: rejected\n[\s\S]*ABC-7/);
+      expect(gemeldet()).toEqual([]);
+    });
+
+    it('branch: ein Mensch ändert dieselbe Datei auf dem Hauptzweig: seine Fassung bleibt, nach dem Löschen gilt die Konfliktregel', async () => {
+      gilt({ wert: 'geplant' });
+      await lauf(ueberBranch);
+      const vonHand = OFFEN.replace('Text.', 'Von Hand geändert.');
+      dateien.set('ideen/suche.md', vonHand);
+      expect(uebernehmen()).toBe(false);
+      await lauf(ueberBranch);
+      zweige.clear();
+      await lauf(ueberBranch);
+      await lauf(ueberBranch);
+      expect(insRepo()).toHaveLength(1);
+      expect(dateien.get('ideen/suche.md')).toBe(vonHand);
+      expect(await zeile()).toMatchObject({ entscheidung: 'geplant', konflikt: expect.any(String) as string });
+      expect(gemeldet()).toEqual(['wissen.konflikt']);
+      // Auflösen wie gewohnt: Status angleichen, dann folgt der Eintrag.
+      dateien.set('ideen/suche.md', vonHand.replace('status: open', 'status: planned'));
+      await lauf(ueberBranch);
+      await lauf(ueberBranch);
+      expect(uebernehmen()).toBe(true);
+      expect(dateien.get('ideen/suche.md')).toMatch(/Von Hand geändert\.[\s\S]*Entscheidung: geplant/);
+    });
+
+    it('branch: abgelehnt und gelöscht, der nächste Lauf schreibt neu', async () => {
+      gilt({ wert: 'geplant' });
+      await lauf(ueberBranch);
+      zweige.clear();
+      await lauf(ueberBranch);
+      expect(insRepo()).toHaveLength(2);
+      expect(uebernehmen()).toBe(true);
+    });
+
+    describe.each(['direkt', 'branch'])('Antwort beim Schreiben, Weg %s', (schreiben) => {
+      const vorlage = mitEinstellungen({ schreiben });
+
+      it.each([[409], [422]])('%i: überholt, der Lauf endet grün, der nächste plant neu', async (status) => {
+        gilt({ wert: 'geplant' });
+        erfassungen = [neueErfassung];
+        forgejoStatt = (a) => (a.methode === 'POST' ? antwort({ message: 'x' }, status) : undefined);
+        await lauf(vorlage);
+        expect(await zeile('neu')).toBeUndefined();
+        expect([gesendet('/uebernommen'), gemeldet()]).toEqual([[], []]);
+        forgejoStatt = undefined;
+        anfragen = [];
+        await lauf(vorlage);
+        expect(insRepo()).toHaveLength(schreiben === 'branch' ? 1 : 2);
+      });
+
+      it.each([[401], [403], [404], [500], [200]])('%i: der Lauf endet rot mit dem Status, ohne Inhalt und Antworttext', async (status) => {
+        erfassungen = [neueErfassung];
+        forgejoStatt = (a) => (a.methode === 'POST' ? antwort({ message: 'GEHEIMER-GRUND' }, status) : undefined);
+        const fehler = await lauf(vorlage).then(() => '', String);
+        expect(fehler).toBe(`Error: wissen-sync gestört: Schreiben ins Repo (HTTP ${String(status)}), der übrige Abgleich ist gelaufen`);
+        expect(await zeile('neu')).toBeUndefined();
+        expect([gesendet('/uebernommen'), gemeldet()]).toEqual([[], []]);
+      });
+
+      it('keine Verbindung: der Lauf endet rot', async () => {
+        gilt({ wert: 'geplant' });
+        forgejoStatt = (a) => {
+          if (a.methode === 'POST') throw new Error('ECONNREFUSED forgejo.example');
+          return undefined;
+        };
+        await expect(lauf(vorlage)).rejects.toThrow('Schreiben ins Repo (keine Antwort)');
+      });
+    });
+
+    it('direkt: ein abgelehnter Commit hält weder andere Ideen noch Änderungen aus dem Repo auf', async () => {
+      gilt({ wert: 'geplant' });
+      erfassungen = [neueErfassung, { ...neueErfassung, id: '4', werte: { titel: 'Zweite', bereich: 'Technik' } }];
+      dateien.set('ideen/andere.md', OFFEN.replace('Suche', 'Andere'));
+      forgejoStatt = (a) => (a.methode === 'POST' && a.rumpf?.includes('ideen/neu.md') === true ? antwort({}, 403) : undefined);
+      await expect(lauf()).rejects.toThrow('Schreiben ins Repo (HTTP 403)');
+      expect(dateien.get('ideen/suche.md')).toContain('status: planned');
+      expect(await zeile()).toMatchObject({ status: 'geplant' });
+      expect([await zeile('zweite'), await zeile('andere')]).toEqual([expect.objectContaining({ status: 'offen' }), expect.objectContaining({ status: 'offen' })]);
+      expect(await zeile('neu')).toBeUndefined();
+      expect(gesendet('/uebernommen').map((a) => a.url.pathname)).toEqual(['/intern/vorgaenge/erfassungen/4/uebernommen']);
+    });
+
+    it.each([[401], [403], [500]])('branch: Abfrage des Branches antwortet %i: rot, nichts geschrieben', async (status) => {
+      gilt({ wert: 'geplant' });
+      erfassungen = [neueErfassung];
+      const vorher = await zeile();
+      forgejoStatt = (a) => (a.url.pathname.includes('/branches/') ? antwort({ message: 'x' }, status) : undefined);
+      await expect(lauf(ueberBranch)).rejects.toThrow(`Branch lesen (HTTP ${String(status)}), nichts geschrieben`);
+      expect(anfragen.filter((a) => a.methode === 'POST')).toEqual([]);
+      expect(await zeile()).toEqual(vorher);
+    });
+
+    it('aus: liest, überträgt Entscheidungen und zieht das Repo nach, schreibt und quittiert aber nichts', async () => {
+      gilt({ wert: 'geplant' });
+      erfassungen = [neueErfassung];
+      dateien.set('ideen/andere.md', OFFEN.replace('Suche', 'Andere'));
+      await lauf(nurLesen);
+      await lauf(nurLesen);
+      expect([insRepo(), gesendet('/uebernommen')]).toEqual([[], []]);
+      expect(await zeile()).toMatchObject({ status: 'offen', entscheidung: 'geplant', konflikt: null });
+      expect(await zeile('andere')).toBeDefined();
+      expect(await zeile('neu')).toBeUndefined();
+    });
+
+    it('aus: eine Erfassung, die schon im Repo steht, wird quittiert', async () => {
+      erfassungen = [neueErfassung];
+      dateien.set('ideen/neu.md', '---\ntitle: Neu\nstatus: open\ncockpit_erfassung: "3"\n---\n');
+      await lauf(nurLesen);
+      expect(gesendet('/uebernommen')).toHaveLength(1);
+      expect(gemeldet()).toEqual(['wissen.idee-neu']);
+    });
+
+    it.each([
+      [{ schreiben: 'Branch' }, /Einstellung „schreiben“/],
+      [{ schreiben: 'branch', schreibBranch: '' }, /Einstellung „schreibBranch“/],
+      [{ schreiben: 'branch', schreibBranch: 'main' }, /Einstellung „schreibBranch“/],
+    ])('Einstellungen %j: der Lauf bricht mit klarer Meldung ab, nichts geschrieben', async (werte, meldung) => {
+      gilt({ wert: 'geplant' });
+      erfassungen = [neueErfassung];
+      await expect(lauf(mitEinstellungen(werte as Record<string, string>))).rejects.toThrow(meldung);
+      expect(anfragen.filter((a) => a.methode === 'POST')).toEqual([]);
+      expect(await zeile()).toMatchObject({ entscheidung: null });
     });
   });
 });

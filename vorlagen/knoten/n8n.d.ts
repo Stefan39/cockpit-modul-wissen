@@ -8,6 +8,7 @@ interface N8nItem {
 }
 
 interface N8nKnotenDaten {
+  readonly isExecuted: boolean;
   first(): N8nItem;
   all(): N8nItem[];
   itemMatching(index: number): N8nItem;

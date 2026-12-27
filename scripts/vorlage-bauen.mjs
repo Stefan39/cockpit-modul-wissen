@@ -92,7 +92,7 @@ const NOTIZ = `## Wissen-Abgleich (wissen-sync)
 Gleicht \`ideen/*.md\` im Forgejo-Repo mit dem Cockpit-Modul „Wissen“ (ab 0.3.0) ab: alle 5 Minuten und per POST auf den Webhook „Jetzt abgleichen“. Schlüssel erzeugter Tickets landen im Frontmatter \`tickets\`.
 
 **Vor dem Aktivieren:**
-1. Knoten „Einstellungen“: Adressen von Forgejo und Cockpit, Repo \`owner/name\`, Zweig, E-Mail des Commit-Autors.
+1. Knoten „Einstellungen“: Adressen von Forgejo und Cockpit, Repo \`owner/name\`, Zweig, E-Mail des Commit-Autors. \`schreiben\`: \`direkt\` auf den Zweig, \`branch\` auf \`schreibBranch\` (ein Prüfworkflow im Repo übernimmt), \`aus\` nur lesen. \`format\`: \`standard\` oder \`wissensbasis\`.
 2. Zugänge (Credentials) anlegen und in den Knoten auswählen: \`Forgejo wissen-sync\`, \`Cockpit wissen-sync\`, \`Cockpit DB wissen-sync\`, \`Webhook wissen-sync\`.
 
 Was jeder Zugang darf und wie ein Konflikt gelöst wird: \`docs/handbuch/betreuer/wissen.md\` im Modul-Repo.
@@ -125,7 +125,23 @@ export function vorlageBauen() {
         ['e3', 'zweig', 'main'],
         ['e4', 'cockpitUrl', 'https://cockpit.example'],
         ['e5', 'autorEmail', 'wissen-sync@example.invalid'],
+        ['e6', 'schreiben', 'direkt'],
+        ['e7', 'schreibBranch', 'chat/cockpit-ideen'],
+        ['e8', 'format', 'standard'],
       ]),
+    },
+    // Vor dem Ordner: wird der Branch gerade übernommen, sieht der Lauf ihn noch oder schon den neuen Stand. Nur im Weg
+    // `branch` eine echte Frage, sonst die Version von Forgejo.
+    {
+      name: 'Schreib-Branch lesen',
+      type: 'n8n-nodes-base.httpRequest',
+      typeVersion: 4.2,
+      position: [150, -120],
+      parameters: http(
+        `={{ ${E}.forgejoUrl + '/api/v1/' + (${E}.schreiben === 'branch' ? 'repos/' + ${E}.repo + '/branches/' + ${E}.schreibBranch.split('/').map(encodeURIComponent).join('/') : 'version') }}`,
+        { options: VOLL },
+      ),
+      credentials: FORGEJO,
     },
     {
       name: 'Forgejo Ordner lesen',
@@ -217,16 +233,21 @@ export function vorlageBauen() {
       },
       credentials: DATENBANK,
     },
-    { name: 'Mit Commit?', type: 'n8n-nodes-base.if', typeVersion: 2.2, position: [2020, 100], parameters: wenn('mit-commit', '$json.commit !== null') },
+    { name: 'Mit Commit?', type: 'n8n-nodes-base.if', typeVersion: 2.2, position: [2020, 100], parameters: wenn('mit-commit', '$json.forgejo !== null') },
     {
       name: 'Forgejo schreiben',
       type: 'n8n-nodes-base.httpRequest',
       typeVersion: 4.2,
       position: [2240, 0],
-      onError: 'continueErrorOutput',
-      parameters: httpPost(`={{ ${E}.forgejoUrl }}/api/v1/repos/{{ ${E}.repo }}/contents`, 'JSON.stringify($json.forgejo)'),
+      onError: 'continueRegularOutput',
+      parameters: httpPost(`={{ ${E}.forgejoUrl }}/api/v1/repos/{{ ${E}.repo }}/contents`, 'JSON.stringify($json.forgejo)', VOLL),
       credentials: FORGEJO,
     },
+    // Nicht geschrieben: Ende für diese Idee, der nächste Lauf plant neu. Ob der Lauf rot endet, sagt „Schreibfehler“.
+    { name: 'Geschrieben?', type: 'n8n-nodes-base.if', typeVersion: 2.2, position: [2350, -160], parameters: wenn('geschrieben', '$json.statusCode === 201') },
+    // Hängt am „Plan“ und liegt unter „Mit Commit?“: n8n arbeitet erst alle Ideen ab, ein abgelehnter Commit hält keine auf.
+    { name: 'Schreibfehler', type: 'n8n-nodes-base.code', typeVersion: 2, position: [2020, 640], executeOnce: true, parameters: { jsCode: codeKnoten('schreibfehler.js', false) } },
+    { name: 'Schreiben gestört', type: 'n8n-nodes-base.stopAndError', typeVersion: 1, position: [2240, 640], parameters: { errorMessage: '={{ $json.meldung }}' } },
     {
       name: 'Idee speichern',
       type: 'n8n-nodes-base.postgres',
@@ -285,7 +306,8 @@ export function vorlageBauen() {
   const connections = {
     'Alle 5 Minuten': nach('Einstellungen'),
     'Jetzt abgleichen': nach('Einstellungen'),
-    Einstellungen: nach('Forgejo Ordner lesen'),
+    Einstellungen: nach('Schreib-Branch lesen'),
+    'Schreib-Branch lesen': nach('Forgejo Ordner lesen'),
     'Forgejo Ordner lesen': nach('Dateien'),
     Dateien: nach('Datei lesen'),
     'Datei lesen': nach('Ideen lesen'),
@@ -294,10 +316,11 @@ export function vorlageBauen() {
     'Entscheidungen lesen': nach('Aufträge lesen'),
     'Aufträge lesen': { main: [[{ node: 'Plan', type: 'main', index: 0 }, { node: 'Aufträge gescheitert?', type: 'main', index: 0 }]] },
     'Aufträge gescheitert?': nach('Aufträge gestört', null),
-    Plan: { main: [[{ node: 'Rückmeldung speichern', type: 'main', index: 0 }, { node: 'Mit Commit?', type: 'main', index: 0 }]] },
+    Plan: { main: [[{ node: 'Rückmeldung speichern', type: 'main', index: 0 }, { node: 'Mit Commit?', type: 'main', index: 0 }, { node: 'Schreibfehler', type: 'main', index: 0 }]] },
     'Mit Commit?': nach('Forgejo schreiben', 'Idee speichern'),
-    // Zweiter Ausgang (Fehler, etwa geänderter SHA): Ende für diese Idee, der nächste Lauf plant neu.
-    'Forgejo schreiben': nach('Idee speichern', null),
+    'Forgejo schreiben': nach('Geschrieben?'),
+    'Geschrieben?': nach('Idee speichern', null),
+    Schreibfehler: nach('Schreiben gestört'),
     'Idee speichern': nach('Gespeichert?', 'Speichern gestört'),
     'Gespeichert?': nach('Mit Quittung?', 'Speichern gestört'),
     'Mit Quittung?': nach('Quittieren', 'Ereignisse aufteilen'),

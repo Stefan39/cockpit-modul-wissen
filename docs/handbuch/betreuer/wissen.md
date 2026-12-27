@@ -237,14 +237,15 @@ einsetzen); in n8n wird nur der Workflow getauscht. `<postgres-dienst>` steht f�
 Der Agent ist ein n8n-Workflow: `vorlagen/wissen-sync.n8n.json`. Er läuft **alle 5 Minuten** und auf Anstoß über den
 Webhook **„Jetzt abgleichen“**. Ein Lauf:
 
-1. liest den Ordner `ideen/` im Repo und jede Datei darin (Forgejo-API),
+1. liest den Ordner `ideen/` im Repo und jede Datei darin (Forgejo-API), im Schreibweg `branch` davor, ob der Branch noch steht,
 2. liest `wissen.idee` (Stand des letzten Abgleichs), die offenen Erfassungen, die geltenden Entscheidungen und die
    erledigten Aufträge (`GET /intern/vorgaenge/auftraege?von=wissen`, Agenten-API),
 3. plant im Code-Knoten „Plan“ (`planen` aus `vorlagen/abgleich.js`), was zu tun ist,
 4. trägt zuerst Entscheidungen und Ticket-Links in `wissen.idee` ein (Knoten „Rückmeldung speichern“, siehe
    „Entscheidungen und Ticket-Links“),
 5. führt je Idee aus: Commit ins Repo → Zeile in `wissen.idee` → Erfassung quittieren → Ereignisse. Scheitert der Commit
-   (etwa weil jemand die Datei gerade geändert hat), endet es für diese Idee dort; der nächste Lauf plant neu.
+   (etwa weil jemand die Datei gerade geändert hat), endet es für diese Idee dort; der nächste Lauf plant neu. Über einen
+   Branch oder ganz ohne Schreiben läuft es anders, siehe „Schreibweg“.
 
 Was wohin geht:
 
@@ -287,6 +288,54 @@ steht er auf 10.000 Zeichen gekappt). Nennt er die geltende Entscheidung nicht, 
 Liefert die API die Höchstzahl von 500 Entscheidungen, nimmt der Agent keine Rücknahme ohne Ersatz an (eine fehlende kann
 dann auch nur aus der Liste gefallen sein). Diesen Eintrag nicht von Hand ändern; Text von Menschen (Beschreibung, Begründung) kann ihn nicht
 vortäuschen, weil der Agent solche Zeilen maskiert (`\`) bzw. als eingerücktes Zitat (`  > `) schreibt.
+
+### Schreibweg
+
+Drei Werte im Knoten „Einstellungen“ legen fest, ob, wohin und in welcher Form der Agent ins Repo schreibt:
+
+| Einstellung | Vorgabe | Bedeutung |
+| --- | --- | --- |
+| `schreiben` | `direkt` | `direkt`, `branch` oder `aus`, siehe unten. Bei jedem anderen Wert bricht der Lauf ab, ohne etwas zu schreiben |
+| `schreibBranch` | `chat/cockpit-ideen` | Name des Branches im Weg `branch`; nicht der Hauptzweig (`zweig`) |
+| `format` | `standard` | Statuswörter und Felder neuer Dateien: `standard` oder `wissensbasis` (oben) |
+
+| Weg | Was geschieht | Wann er passt |
+| --- | --- | --- |
+| `direkt` | je Idee ein Commit auf `zweig` | der Hauptzweig ist nicht geschützt, und niemand prüft Änderungen vorher |
+| `branch` | alle Änderungen eines Laufs in einem Commit auf dem neuen Branch `schreibBranch` | der Hauptzweig ist geschützt, und ein eigener Workflow im Repo prüft den Branch, übernimmt ihn und **löscht ihn danach** |
+| `aus` | kein Commit, neue Erfassungen bleiben unquittiert unter „Erfasst, wird übernommen“ | zum Anbinden und Ausprobieren, oder um das Schreiben sofort anzuhalten |
+
+In jedem Weg kommen Entscheidungen und Ticket-Links in die Liste, Änderungen aus dem Repo in die Zeilen, und Konflikte werden
+gemeldet. Eine Erfassung, deren Datei schon auf dem Hauptzweig liegt, wird immer quittiert.
+
+**Im Weg `branch`:**
+
+- Den Prüfworkflow bringt das Modul nicht mit. Ohne einen, der den Branch übernimmt und löscht, bleibt es beim ersten Commit.
+- Zeile, Quittung und die Meldungen „Neue Idee“ und „Idee zur Überarbeitung zurück“ folgen erst, wenn der Agent die Datei auf dem
+  Hauptzweig sieht, also ein bis zwei Läufe später als im direkten Weg. Eine Entscheidung gilt im Cockpit trotzdem sofort.
+- Es gibt höchstens einen Branch. Solange er steht, schreibt der Agent nichts ins Repo; was inzwischen dazukommt, folgt danach.
+  Wurde eine Entscheidung auf dem Branch zurückgenommen oder ersetzt, trägt der Agent den letzten Stand nach.
+- **Der Branch wurde abgelehnt** (er steht noch, der Prüfworkflow ist rot): den Grund im Prüfworkflow lesen und beheben, dann
+  **den Branch löschen**. Der nächste Lauf schreibt alles neu, das noch aussteht. Verloren geht nichts; bis dahin warten
+  auch die übrigen Änderungen. Liegt es an derselben Datei, die jemand auf dem Hauptzweig geändert hat, gilt nach dem Löschen
+  die normale Regel unter „Konflikte“.
+- **Vor einem Wechsel zu `direkt`** warten, bis der Branch weg ist und ein Lauf danach durch ist. Sonst schreibt der Agent dieselbe
+  Änderung ein zweites Mal, und der Branch lässt sich nicht mehr übernehmen. `aus` geht jederzeit; ein stehender Branch wird davon
+  nicht angehalten.
+
+**Fehler beim Schreiben:** Antwortet Forgejo mit 409 oder 422 (Datei inzwischen geändert, Datei oder Branch gibt es schon), endet
+der Lauf grün, und der nächste plant neu. Bei jeder anderen Antwort als 201 läuft der übrige Abgleich durch, danach endet der Lauf
+in „Schreiben gestört“ mit dem Status:
+
+| Status | Meist |
+| --- | --- |
+| 401 | Token in `Forgejo wissen-sync` ungültig oder abgelaufen |
+| 403 | kein Schreibrecht, Hauptzweig geschützt, oder ein Hook auf dem Server lehnt den Inhalt ab (etwa etwas, das wie ein Geheimnis aussieht) |
+| 404 | `repo` oder `zweig` falsch, oder das Token sieht das Repo nicht |
+| 500, keine Antwort | Forgejo gestört |
+
+Den genauen Grund zeigt die Ausgabe des Knotens „Forgejo schreiben“ in der Ausführung. Lässt sich im Weg `branch` nicht klären, ob
+der Branch noch steht (Antwort weder 200 noch 404), endet der Lauf mit „Branch lesen (HTTP …)“, bevor er etwas schreibt.
 
 ### Entscheidungen und Ticket-Links
 
@@ -337,7 +386,8 @@ fehlerfrei, trägt aber weder Entscheidungen noch Links ein.
 n8n als Fehler („wissen-sync gestört: Aufträge lesen (HTTP …)“). Der nächste Lauf holt das Eintragen nach. **Datenbank beim
 Speichern weg oder ohne Recht:** Der Lauf endet als Fehler, für die betroffenen Ideen ohne Quittung und Meldung. Die Daten
 bleiben heil: Der nächste Lauf holt Zeile, Quittung und die Meldung „Neue Idee“ nach. Nur „Idee zur Überarbeitung zurück“
-entfällt, wenn die Datei da schon ins Repo geschrieben war.
+entfällt im direkten Weg, wenn die Datei da schon ins Repo geschrieben war. **Schreiben ins Repo abgelehnt:** siehe
+„Schreibweg“.
 
 **Fehlgeschlagene Ausführungen melden lassen:** Die Störungen oben stehen nur in n8n. Richten Sie dort einen Error-Workflow
 ein (Workflow → Settings → Error workflow), der fehlgeschlagene Ausführungen meldet.
@@ -348,7 +398,7 @@ ein (Workflow → Settings → Error workflow), der fehlgeschlagene Ausführunge
 
    | Name | Typ | Inhalt |
    | --- | --- | --- |
-   | `Forgejo wissen-sync` | Header Auth | Name `Authorization`, Wert `token <Forgejo-Token>`. Token nur für das Ideen-Repo, Recht „repository: read and write“ |
+   | `Forgejo wissen-sync` | Header Auth | Name `Authorization`, Wert `token <Forgejo-Token>`. Token nur für das Ideen-Repo, Recht „repository: read and write“ (für `schreiben: aus` genügt „read“) |
    | `Cockpit wissen-sync` | Header Auth | Name `Authorization`, Wert `Bearer <cpk_…>`: das Token aus „Token erzeugen“ (oben, „Einrichten im Cockpit“) |
    | `Cockpit DB wissen-sync` | Postgres | die Rolle `wissen_agent` mit dem Passwort aus `agent-zugang` (oben), Datenbank des Cockpits |
    | `Webhook wissen-sync` | Header Auth | ein selbst gewählter Kopf, etwa Name `X-Wissen-Sync`, Wert ein langes Zufallswort; schützt „Jetzt abgleichen“ |
@@ -357,11 +407,11 @@ ein (Workflow → Settings → Error workflow), der fehlgeschlagene Ausführunge
    `vorlagen/wissen-sync.n8n.json`).
    **Danach jeden Knoten mit Zugang öffnen und prüfen, dass einer ausgewählt ist.** n8n ordnet die Zugänge beim Import nicht immer über den Namen
    zu, und gerade bei den HTTP-Knoten fehlt dann oft das Warnzeichen (beobachtet: Postgres und Webhook
-   zugeordnet, die sieben HTTP-Knoten leer). Ohne Zugang endet der Lauf ohne klare Meldung.
+   zugeordnet, die HTTP-Knoten leer). Ohne Zugang endet der Lauf ohne klare Meldung.
 
    | Knoten | Zugang |
    | --- | --- |
-   | „Forgejo Ordner lesen“, „Datei lesen“, „Forgejo schreiben“ | `Forgejo wissen-sync` |
+   | „Schreib-Branch lesen“, „Forgejo Ordner lesen“, „Datei lesen“, „Forgejo schreiben“ | `Forgejo wissen-sync` |
    | „Erfassungen lesen“, „Entscheidungen lesen“, „Aufträge lesen“, „Quittieren“, „Ereignis senden“ | `Cockpit wissen-sync` |
    | „Ideen lesen“, „Rückmeldung speichern“, „Idee speichern“ | `Cockpit DB wissen-sync` |
    | „Jetzt abgleichen“ | `Webhook wissen-sync` |
@@ -370,13 +420,15 @@ ein (Workflow → Settings → Error workflow), der fehlgeschlagene Ausführunge
    n8n-Instanz importiert (zweites Repo), im Knoten „Jetzt abgleichen“ Pfad (`wissen-sync-jetzt`) und Webhook-ID ändern —
    beide müssen je Instanz eindeutig sein.
 3. **Knoten „Einstellungen“** ausfüllen: `forgejoUrl` (ohne `/` am Ende), `repo` als `owner/name`, `zweig`, `cockpitUrl`
-   (Domain der Instanz oder `http://cockpit:3000` im selben Docker-Netz), `autorEmail` für die Commits.
+   (Domain der Instanz oder `http://cockpit:3000` im selben Docker-Netz), `autorEmail` für die Commits. `schreiben`, `schreibBranch` und `format` erklärt „Schreibweg“;
+   die Vorgaben schreiben direkt auf `zweig`.
 4. **Erster Lauf von Hand**, noch nicht aktivieren: unten „Execute workflow“ und als Auslöser „Alle 5 Minuten“ wählen.
    Nicht das Play-Symbol an einem einzelnen Knoten: das führt nur diesen Knoten aus, und ohne Aufruf wartet „Jetzt
    abgleichen“ nur auf den Webhook. Prüfen: jede Datei aus `ideen/` steht in
    `wissen.idee` (`SELECT id, pfad, status FROM wissen.idee`) und in der Liste im Cockpit; offene Erfassungen sind Dateien
    geworden und aus dem Kasten „Erfasst, wird übernommen“ verschwunden. Ein zweiter Lauf von Hand tut nichts mehr (keine
-   Commits, keine Ereignisse) — das ist der Normalfall.
+   Commits, keine Ereignisse) — das ist der Normalfall. Im Weg `branch` werden aus Erfassungen erst Dateien, wenn der Branch
+   übernommen ist; der Lauf danach quittiert sie.
 5. **Aktivieren.** Anstoßen von außen:
    `curl -X POST -H "X-Wissen-Sync: <Wert>" https://<n8n>/webhook/wissen-sync-jetzt`.
 
@@ -415,7 +467,8 @@ Forgejo ihn wegen des SHA ab — auch dann wird nichts überschrieben.
 - Eine Datei **ohne** `cockpit_id`, die umbenannt wird, ist für das Cockpit eine neue Idee; die alte Zeile wird als gelöscht
   markiert. Mit `cockpit_id` bleibt sie dieselbe.
 - Verwirft ein Betriebs-Admin eine Erfassung genau zwischen Lesen und Quittieren, steht die Datei schon im Repo; sie ist dann
-  eine normale Idee und kann im Repo gelöscht werden.
+  eine normale Idee und kann im Repo gelöscht werden. Im Weg `branch` reicht dieses Zeitfenster vom Commit bis zum Lauf nach
+  der Übernahme.
 - Ereignisse sind Hinweise: scheitert das Senden, wiederholt der Agent es nicht (die Zeile ist schon geschrieben).
 - Je Lauf eine Anfrage je Datei an Forgejo; für einige hundert Ideen reicht der 5-Minuten-Takt.
 

@@ -1068,10 +1068,18 @@ describe('Dateien zeilengenau ändern (COPI-281)', () => {
     );
   });
 
-  it('CRLF nur im Text, nicht im Frontmatter: wie 0.4.0', () => {
-    expect(nachEntscheidung('---\nstatus: open\nupdated: 2026-12-16\n---\na\r\nb\n', 'verworfen').commits[0]?.inhalt).toBe(
-      `---\nstatus: rejected\nupdated: 2026-12-16\n---\na\nb\n\n## Verlauf\n\n${KOPFZEILE}\n`,
-    );
+  it.each([
+    ['LF-Frontmatter', '---\nstatus: open\nupdated: 2026-12-16\n---\na\r\nb\r\n', '---\nstatus: rejected\nupdated: 2026-12-16\n---\na\r\nb\r\n\r\n## Verlauf\r\n\r\n'],
+    ['ohne Frontmatter', 'a\r\nb\r\n', '---\r\nstatus: rejected\r\nupdated: 2026-12-16\r\n---\r\na\r\nb\r\n\r\n## Verlauf\r\n\r\n'],
+  ])('CRLF nur im Text bleibt (%s)', (_name, vorher, erwartet) => {
+    expect(nachEntscheidung(vorher, 'verworfen').commits[0]?.inhalt).toBe(`${erwartet}${KOPFZEILE}\r\n`);
+  });
+
+  it('neue Datei: die Beschreibung endet nach 10.000 Codepunkten, nie in einem halben Surrogat-Paar', () => {
+    const plan = planen(eingabe({ erfassungen: [erfassung('20', { titel: 'T', beschreibung: `${'a'.repeat(9999)}😀b` })] }));
+    const inhalt = plan.commits[0]?.inhalt ?? '';
+    expect(inhalt.endsWith(`\n\n${'a'.repeat(9999)}😀\n`)).toBe(true);
+    expect(inhalt).not.toMatch(/\p{Surrogate}/u);
   });
 
   it('standard schreibt wie 0.4.0', () => {

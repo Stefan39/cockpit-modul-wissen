@@ -608,7 +608,7 @@ function feldZeile(zeile, folge, wert) {
 
 /**
  * Setzt Felder im Frontmatter und ändert dabei nur deren Zeilen; fehlende kommen vor den schließenden Zaun. Eine Datei ohne
- * Frontmatter bekommt eines, ihr Text wird dabei wie von `frontmatterLesen` vereinheitlicht.
+ * Frontmatter bekommt eines davor, mit dem Umbruch ihrer ersten Zeile; ihr Text bleibt.
  * @param {string} inhalt
  * @param {Record<string, string>} felder
  * @returns {string | null} `null` = Frontmatter oder Feld in einer Schreibweise, die sich nicht sicher ändern lässt
@@ -618,7 +618,10 @@ export function felderSetzen(inhalt, felder) {
   const { zeilen } = datei;
   let ende = zaunEnde(zeilen);
   if (ende === null) return null;
-  if (ende < 0) return frontmatterSchreiben(felder, frontmatterLesen(inhalt).rumpf);
+  if (ende < 0) {
+    datei.einfuegen(0, ['---', ...Object.entries(felder).map(([schluessel, wert]) => `${schluessel}: ${wertSchreiben(wert)}`), '---'], 0);
+    return datei.fertig();
+  }
   for (const [schluessel, wert] of Object.entries(felder)) {
     const start = feldStelle(zeilen, ende, schluessel);
     if (start === null) return null;
@@ -1222,7 +1225,7 @@ export function planen(eingabe) {
     const pfad = `${ORDNER}/${id}.md`;
     pfadeKlein.add(pfad);
     const titel = ideeTitel(e.werte.titel) || id;
-    const beschreibung = mehrzeilig(e.werte.beschreibung).trim().slice(0, MAX_TEXT);
+    const beschreibung = Array.from(mehrzeilig(e.werte.beschreibung).trim()).slice(0, MAX_TEXT).join('');
     const inhalt = frontmatterSchreiben(
       neueFelder(format, { titel, beschreibung, bereich: bereichAusErfassung(e.werte.bereich), id, erfassung: e.id, tag: datum(jetzt) }),
       beschreibung === '' ? '' : `\n${rumpfMaskieren(beschreibung)}\n`,
@@ -1279,9 +1282,7 @@ export function planen(eingabe) {
     };
 
     if (aktion !== null && unveraendert) {
-      // Ohne Handschrift im Frontmatter wie bis 0.4.0: der Text bekommt einheitlich `\n`.
-      const quelle = vonHand(d.inhalt) ? d.inhalt : d.inhalt.replace(/\r\n?/g, '\n');
-      const gesetzt = felderSetzen(quelle, { status: statusNachRepo(aktion.ziel, format) ?? 'open', updated: datum(jetzt) });
+      const gesetzt = felderSetzen(d.inhalt, { status: statusNachRepo(aktion.ziel, format) ?? 'open', updated: datum(jetzt) });
       if (gesetzt === null) {
         plan.hinweise.push(`${d.pfad}: Entscheidung nicht geschrieben, Schreibweise von Frontmatter, „status“ oder „updated“ nicht eindeutig`);
         // Die Zeile zieht trotzdem nach; kein Konflikt, denn kein Mensch hat die Datei seither geändert.

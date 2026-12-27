@@ -30,7 +30,7 @@ describe('Manifest cockpit-modul.yaml', () => {
     const manifest = geprueft();
     expect(satisfies(KERN_VERSION, manifest.kern)).toBe(true);
     expect(manifest.kern).toBe('>=2.10.0');
-    expect(manifest.version).toBe('0.4.0');
+    expect(manifest.version).toBe('0.5.0');
     expect(manifest.version).toBe(PAKET.version);
     expect(manifest.lizenz).toBe(PAKET.license);
   });

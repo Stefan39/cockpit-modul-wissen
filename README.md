@@ -16,8 +16,8 @@ Stand und Bereich filtern.
   unterstützt
 
 Installieren: im Cockpit unter Verwaltung → Module mit der Adresse `https://github.com/Stefan39/cockpit-modul-wissen` und der
-Version `0.4.0`. Danach unter Verwaltung → Module → Einrichten die Domain des Ticketsystems prüfen (vorbelegt: `atlassian.net`), die
-n8n-Vorlage herunterladen und das Token des Agenten erzeugen. Von 0.3.0 oder 0.2.1 kommend: siehe
+Version `0.5.0`. Danach unter Verwaltung → Module → Einrichten die Domain des Ticketsystems prüfen (vorbelegt: `atlassian.net`), die
+n8n-Vorlage herunterladen und das Token des Agenten erzeugen. Von 0.4.0, 0.3.0 oder 0.2.1 kommend: siehe
 [`docs/handbuch/betreuer/wissen.md`](docs/handbuch/betreuer/wissen.md).
 
 ## Inhalt
@@ -33,7 +33,7 @@ n8n-Vorlage herunterladen und das Token des Agenten erzeugen. Von 0.3.0 oder 0.2
 | `demo/ideen.sql` | erfundene Ideen für eine Demo-Instanz |
 | `docs/handbuch/benutzer/wissen.md` | Ideen erfassen und entscheiden |
 | `docs/handbuch/admin/wissen.md` | Rechte, Ticketsystem, Meldungen, Widget |
-| `docs/handbuch/betreuer/wissen.md` | Installieren, Einrichten, Update von 0.3.0 und 0.2.1, Abgleich in n8n, Konflikte, Entwicklung |
+| `docs/handbuch/betreuer/wissen.md` | Installieren, Einrichten, Update von 0.4.0, 0.3.0 und 0.2.1, Abgleich in n8n, Konflikte, Entwicklung |
 | `test/` | Manifest, Views, Installation, Umstieg und Update, Einstellung, Token, Abgleich-Logik, SQL und Vorlage |
 
 ## Entwicklung

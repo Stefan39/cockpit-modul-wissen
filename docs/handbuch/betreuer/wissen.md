@@ -8,7 +8,8 @@ Tabellen, Views und Datenbankrollen an; die Daten schreibt der Agent. Das Cockpi
 Der Agent `wissen-sync` ist ein n8n-Workflow (unten „Abgleich“). Ohne ihn kommen keine Ideen an, und Entscheidungen stehen
 nicht in der Liste.
 
-Schon mit 0.3.0 installiert? Dann weiter bei [„Von 0.3.0 auf 0.4.0“](#von-030-auf-040). Von Hand eingerichtet (bis Version
+Schon mit 0.4.0 installiert? Dann weiter bei [„Von 0.4.0 auf 0.5.0“](#von-040-auf-050), mit 0.3.0 zuerst bei
+[„Von 0.3.0 auf 0.4.0“](#von-030-auf-040). Von Hand eingerichtet (bis Version
 0.2.1)? Dann weiter bei [„Von 0.2.1 umsteigen“](#von-021-umsteigen). Das Einrichten ohne Installer beschreibt nur noch
 [der Stand 0.2.1](https://github.com/Stefan39/cockpit-modul-wissen/blob/fe298a6/docs/handbuch/betreuer/wissen.md).
 
@@ -59,7 +60,7 @@ im Cockpit unter **Verwaltung → Module → Modul hinzufügen**:
 | Feld | Wert |
 | --- | --- |
 | Adresse | `https://github.com/Stefan39/cockpit-modul-wissen` |
-| Version | `0.4.0` |
+| Version | `0.5.0` |
 
 **Paket prüfen**, dann **Installation beantragen**. Wer freigibt, steht im
 [Admin-Handbuch des Cockpits](https://github.com/Stefan39/cockpit/blob/main/docs/handbuch/admin/module.md). Spätere Versionen
@@ -103,9 +104,51 @@ einen Link außerhalb davon, lehnt das Cockpit ihn ab, und der Auftrag bleibt au
 ein, bevor jemand das erste Ticket erzeugt.
 
 Ein eigenes Repo (Fork) braucht es dafür nicht mehr. Haben Sie für eine andere Domain früher einen installiert, übernehmen Sie
-dort den Stand 0.4.0: der Installer ersetzt nur ein Modul mit derselben `quelle`.
+dort den Stand 0.5.0: der Installer ersetzt nur ein Modul mit derselben `quelle`.
+
+## Von 0.4.0 auf 0.5.0
+
+Neu in 0.5.0: das Schreiben über einen geprüften Branch und das Format `wissensbasis` ([„Schreibweg“](#schreibweg)), Meldungen, die
+wiederholt werden, bis das Cockpit sie annimmt ([„Meldungen“](#meldungen)), und „Tickets im Repo“ auf der Detailseite. Ideen,
+Entscheidungen und Aufträge bleiben unverändert, **ebenso Token und Passwort der Datenbankrolle.** Für das Neue braucht es die neue
+n8n-Vorlage; die alte läuft bis zum Tausch weiter.
+
+1. **Sicherung der Datenbank** anlegen
+   ([Sicherung und Wiederherstellung](https://github.com/Stefan39/cockpit/blob/main/docs/handbuch/betreuer/sicherung.md)).
+   Zurück auf 0.4.0 führt nur sie: ältere Versionen lehnt der Installer ab.
+2. **Zuerst das Modul aktualisieren:** unter Verwaltung → Module die Version `0.5.0` installieren (wie oben unter „Installieren“).
+   Die neue Vorlage läuft nicht gegen das alte Schema.
+3. Unter **Einrichten** die **Vorlage herunterladen** und in n8n als neuen Workflow importieren. Noch nicht aktivieren.
+4. Im Knoten **„Einstellungen“** die Werte des alten Workflows eintragen. Neu sind `schreiben`, `schreibBranch` und `format`: mit den
+   Vorgaben schreibt der Agent wie bisher direkt auf `zweig`.
+5. **An jedem Knoten den Zugang prüfen** (Tabelle unter [„Einrichten in n8n“](#einrichten-in-n8n)). n8n setzt beim Import
+   gelegentlich einen fremden ein, ohne zu warnen. Neu sind „Schreib-Branch lesen“, „Meldungen lesen“ und „Ergebnis festhalten“.
+6. **Die Einstellungen des Workflows** (Workflow → Settings) gehen beim Import verloren: Zeitlimit (Timeout) und Error-Workflow
+   vom alten Workflow übernehmen.
+7. **Ein Lauf von Hand** („Execute workflow“, Auslöser „Alle 5 Minuten“), während beim alten gerade keine Ausführung läuft. Er muss
+   ohne Fehler durchlaufen und füllt „Tickets im Repo“; „Zuletzt geändert“ bleibt, und dafür kommt keine Meldung.
+8. Erst dann **den alten Workflow deaktivieren**, warten, bis keine Ausführung mehr läuft, und **den neuen aktivieren.** Nie beide
+   zugleich: sie schrieben und meldeten doppelt. Läuft der neue, den alten entfernen.
+
+### Auf ein anderes Repo mit geschütztem Hauptzweig umziehen
+
+Erst nach dem Update und getrennt davon, in zwei Stufen. Steht im alten Repo noch ein Branch des Agenten, zuerst übernehmen lassen
+und einen Lauf abwarten; davor wieder eine Sicherung anlegen.
+
+1. **Nur lesen:** in „Einstellungen“ `repo`, `zweig` und, falls nötig, `forgejoUrl` auf das neue Repo stellen, `format` passend
+   wählen und `schreiben` auf `aus`. Der Zugang `Forgejo wissen-sync` braucht ein Token für das neue Repo. Einen Lauf abwarten und
+   die Liste prüfen. Gibt es im neuen Repo noch keinen Ordner `ideen/`, bricht der Lauf ab, ohne etwas zu ändern.
+2. **Schreiben über den Branch:** `schreiben` auf `branch` und `schreibBranch` auf den Namen, den der Prüfworkflow im Repo erwartet.
+   Mit einer Entscheidung ausprobieren, dass er den Branch übernimmt und löscht.
+
+**Ideen des alten Repos, die es im neuen nicht gibt, verschwinden schon in Stufe 1 aus der Liste.** Ihre Zeilen werden als gelöscht
+markiert, nicht gelöscht; die Dateien im alten Repo bleiben. Dateien mit demselben Pfad oder derselben `cockpit_id` bleiben dieselbe
+Idee. Jede andere Datei mit `status: open` gilt als neue Idee und löst eine Meldung aus.
 
 ## Von 0.3.0 auf 0.4.0
+
+Sie können dabei gleich 0.5.0 installieren: überall, wo hier `0.4.0` als Version steht, `0.5.0` nehmen, danach die Vorlage tauschen
+wie unter [„Von 0.4.0 auf 0.5.0“](#von-040-auf-050), Schritte 3 bis 8.
 
 Neu in 0.4.0 ist nur die Einstellung „Domain des Ticketsystems“; Ideen, Entscheidungen und Aufträge bleiben unverändert, ebenso das Passwort
 der Datenbankrolle und das bisherige Token. **Sie müssen nichts neu importieren:** die n8n-Vorlage aus 0.3.0 läuft weiter. Zuerst
@@ -192,11 +235,11 @@ einsetzen); in n8n wird nur der Workflow getauscht. `<postgres-dienst>` steht f�
    docker exec <postgres-container> rm /tmp/installer.sql
    rm installer.sql
    ```
-5. Version 0.4.0 installieren wie oben unter „Installieren“. Bis zum ersten Lauf der neuen Vorlage zeigt die Liste den Stand aus
+5. Version 0.5.0 installieren wie oben unter „Installieren“. Bis zum ersten Lauf der neuen Vorlage zeigt die Liste den Stand aus
    dem Repo und keine Ticket-Links. Der Agent bekommt von der API nur die 500 jüngsten geltenden Entscheidungen und die 500
    jüngsten erledigten Aufträge: ältere Entscheidungen und Ticket-Links, die die alten Views zeigten, kommen nicht mit.
 6. Unter Verwaltung → Module → Einrichten die „Domain des Ticketsystems“ prüfen und die Vorlage herunterladen. In n8n neu
-   importieren, im Knoten „Einstellungen“ die Werte des alten Workflows eintragen und **an jedem Knoten den Zugang prüfen** (Tabelle unter „Einrichten in n8n“; neu ist „Rückmeldung speichern“). Ein Lauf von Hand,
+   importieren, im Knoten „Einstellungen“ die Werte des alten Workflows eintragen und **an jedem Knoten den Zugang prüfen** (Tabelle unter „Einrichten in n8n“; neu sind „Schreib-Branch lesen“, „Rückmeldung speichern“, „Meldungen lesen“ und „Ergebnis festhalten“). Ein Lauf von Hand,
    dann aktivieren und den alten Workflow entfernen. Nie beide gleichzeitig aktiv. `agent-zugang` ist nicht nötig (es ersetzte
    das Passwort). **Die Einstellungen des Workflows gehen beim Import verloren:** den Error-Workflow (Workflow → Settings,
    siehe „Fehlgeschlagene Ausführungen melden lassen“) und, falls gesetzt, das Timeout vom alten Workflow übernehmen.
@@ -487,7 +530,9 @@ Auch später nicht: löst sich ein Konflikt auf und kehrt mit genau derselben Da
 `konflikt`, in der Glocke aber nicht noch einmal.
 
 **Nur `tickets` geändert** (auch zusammen mit `updated`) ist kein Konflikt: ein Lauf übernimmt die Tickets, der nächste schreibt die
-Entscheidung. Neben einem schon gemeldeten Konflikt ändern sie nichts und melden nichts.
+Entscheidung. Das gilt auch, wenn zugleich ein Feld geändert wurde, das das Cockpit nicht zeigt (etwa `tags`). Neben einem schon
+gemeldeten Konflikt ändern sie nichts und melden nichts. Der löst sich aber auch nicht von selbst, wenn nur noch neu eingetragene
+Tickets übrig sind: dann den `status` in der Datei angleichen (unten, „Auflösen“).
 
 **Provozieren (Probelauf):** eine Idee im Cockpit verwerfen (mit Begründung), **bevor** der nächste Lauf kommt die Datei im Repo
 ändern (etwa die Beschreibung), dann „Jetzt abgleichen“. Erwartet: kein Commit, Meldung in der Glocke, `konflikt` gesetzt,

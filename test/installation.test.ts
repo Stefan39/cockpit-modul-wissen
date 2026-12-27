@@ -111,7 +111,7 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
       await installieren();
       await idee(pool, 'a-offen', { titel: 'Erste Idee' });
       expect(await modulZeile()).toEqual([
-        { version: 1, aktiv: true, paket_version: '0.4.0', view_schema: 'wissen', herkunft: `github.com/Stefan39/cockpit-modul-wissen@${COMMIT}` },
+        { version: 1, aktiv: true, paket_version: '0.5.0', view_schema: 'wissen', herkunft: `github.com/Stefan39/cockpit-modul-wissen@${COMMIT}` },
       ]);
       const gebucht = await pool.query('SELECT version, herkunft, angewendet_von FROM wissen._migration ORDER BY version');
       expect(gebucht.rows).toEqual([1, 2, 3, 4].map((version) => ({ version, herkunft: `github.com/Stefan39/cockpit-modul-wissen@${COMMIT}`, angewendet_von: 'wissen_modul' })));
@@ -283,7 +283,7 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
       ]);
       expect(await modulZeile()).toEqual([
         expect.objectContaining({ version: 1, aktiv: false, view_schema: null }),
-        expect.objectContaining({ version: 2, aktiv: true, paket_version: '0.4.0', view_schema: 'wissen' }),
+        expect.objectContaining({ version: 2, aktiv: true, paket_version: '0.5.0', view_schema: 'wissen' }),
       ]);
       dateien.set('ideen/neu-danach.md', ideenDatei('neu danach'));
       await erfassen('Noch eine');

@@ -23,8 +23,6 @@ import { paketLesen } from './paket.js';
 
 const NEU = JSON.parse(readFileSync(VORLAGE_DATEI, 'utf8')) as Workflow;
 const vorlageAus = (wurzel: string): Workflow => JSON.parse(readFileSync(`${wurzel}/vorlagen/wissen-sync.n8n.json`, 'utf8')) as Workflow;
-/** Höher als jede Fassung in `fixtures/`: der Arbeitsbaum trägt noch die Version, die zuletzt erschienen ist. */
-const NEUE_VERSION = '0.5.0';
 const LINK = 'https://beispiel.atlassian.net/browse/ABC-7';
 const EIGENER_LINK = 'https://jira.firma.example/browse/ABC-9';
 
@@ -48,9 +46,8 @@ describe.skipIf(!testDatenbankUrl)('Update, Einstellung und Token (echte Datenba
     await instanz.abbauen();
   });
 
-  /** Ohne `wurzel` der Arbeitsbaum als `NEUE_VERSION`. */
   async function installieren(wurzel?: string): Promise<void> {
-    expect(await instanz.installieren(wurzel === undefined ? paketLesen('.', NEUE_VERSION) : paketLesen(wurzel))).toEqual({ ok: true });
+    expect(await instanz.installieren(paketLesen(wurzel))).toEqual({ ok: true });
   }
 
   async function erfassen(titel: string): Promise<void> {
@@ -123,7 +120,7 @@ describe.skipIf(!testDatenbankUrl)('Update, Einstellung und Token (echte Datenba
       await installieren();
 
       expect(await zeilen()).toEqual(vorher);
-      expect((await pool.query('SELECT paket_version FROM cockpit.modul WHERE kennung = $1 AND aktiv', [KENNUNG])).rows).toEqual([{ paket_version: NEUE_VERSION }]);
+      expect((await pool.query('SELECT paket_version FROM cockpit.modul WHERE kennung = $1 AND aktiv', [KENNUNG])).rows).toEqual([{ paket_version: '0.5.0' }]);
       expect((await seite(instanz, '/module/wissen/geplant')).html).toContain(`href="${LINK}"`);
       expect(await tickets()).toEqual([]);
       // Passwort und Token gelten weiter. Eine neue Verbindung: der Pool könnte noch eine von vor dem Update halten.

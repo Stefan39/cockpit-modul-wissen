@@ -27,6 +27,19 @@ export interface Umgebung {
    * Eingabe-Items unverändert an Ausgang 0 weiter, sonst endet der Lauf.
    */
   readonly wirftGanz?: string | undefined;
+  /**
+   * Was der Postgres-Knoten je gescheitertem Item liefert. `mitItem` (Vorgabe, n8n 1.80 bis mindestens 2.1): `{ message, item,
+   * error }`; `nurError`: `{ error }`. n8n leitet nur Items mit allein `error` oder genau `error` und `message` an den Fehlerausgang.
+   */
+  readonly fehlerform?: Fehlerform | undefined;
+}
+
+export type Fehlerform = 'mitItem' | 'nurError';
+
+/** Woran n8n ein Item für den Fehlerausgang erkennt. */
+function istFehlerItem(json: Json): boolean {
+  const felder = Object.keys(json).sort().join();
+  return Boolean(json.error) && (felder === 'error' || felder === 'error,message');
 }
 
 interface Knoten {
@@ -156,7 +169,7 @@ export async function ausfuehren(workflow: Workflow, umgebung: Umgebung): Promis
       }
       const ergebnis: Item[] = [];
       const fehler: Item[] = [];
-      for (const item of eingabe) {
+      for (const [i, item] of eingabe.entries()) {
         const ersetzt = options.queryReplacement === undefined ? undefined : wert(options.queryReplacement, eingabe, item);
         try {
           const zeilen = await umgebung.sql(String(k.parameters.query), ersetzt === undefined ? [] : String(ersetzt).split(','));
@@ -164,7 +177,8 @@ export async function ausfuehren(workflow: Workflow, umgebung: Umgebung): Promis
           ergebnis.push(...(zeilen.length === 0 ? [{ success: true }] : zeilen).map((zeile) => kind(item, k.name, zeile)));
         } catch (ursache) {
           if (!k.onError?.startsWith('continue')) throw ursache;
-          (k.onError === 'continueErrorOutput' ? fehler : ergebnis).push(kind(item, k.name, { error: String(ursache) }));
+          const json: Json = umgebung.fehlerform === 'nurError' ? { error: String(ursache) } : { message: String(ursache), item: i, error: { message: String(ursache) } };
+          (k.onError === 'continueErrorOutput' && istFehlerItem(json) ? fehler : ergebnis).push(kind(item, k.name, json));
         }
       }
       return [ergebnis, fehler];

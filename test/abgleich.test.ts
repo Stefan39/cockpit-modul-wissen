@@ -1470,6 +1470,40 @@ describe('Tickets aus der Datei (COPI-281)', () => {
   });
 });
 
+describe('Tickets von Hand und ein Konflikt (COPI-281)', () => {
+  const inhalt = ideeText({ title: 'A', status: 'open', updated: '2026-12-01' });
+  const d = datei('ideen/a.md', inhalt);
+  const stand = zeile('a', 'ideen/a.md', { titel: 'A', blob_sha: d.sha });
+  const vonHand = inhalt.replace('Worum', 'Überarbeitet, worum');
+  const mit = (tickets: string, text = vonHand): string => text.replace('status: open\n', `status: open\n${tickets}\n`);
+  const lauf = (text: string, ideen: IdeeZeile[]) => {
+    const start = eingabe({ repoDateien: [datei('ideen/a.md', text)], ideen, entscheidungen: [entscheidung('a', 'geplant')] });
+    const plan = planen(start);
+    return { plan, ideen: anwenden(start, plan).ideen };
+  };
+
+  it('Tickets und „updated“ ändern den gemeldeten Stand nicht, der Text schon', () => {
+    let { plan, ideen } = lauf(vonHand, [stand]);
+    expect(plan.ereignisse).toHaveLength(1);
+    for (const text of [mit('tickets: [ABC-1]'), mit('tickets:\n  - ABC-1\n  - ABC-2'), mit('tickets: [ABC-3]').replace('2026-12-01', '2026-12-16'), vonHand]) {
+      ({ plan, ideen } = lauf(text, ideen));
+      expect([plan.ereignisse, plan.commits]).toEqual([[], []]);
+      expect(plan.upserts.map((u) => u.still)).toEqual([true]);
+      nichtsZuTun(lauf(text, ideen).plan);
+    }
+    expect(lauf(mit('tickets: [ABC-1]').replace('Überarbeitet', 'Neu'), ideen).plan.ereignisse).toHaveLength(1);
+  });
+
+  it('eine Marke aus 0.4.0 (Blob der ganzen Datei) gilt weiter: still umgestellt, keine zweite Meldung', () => {
+    const text = mit('tickets: [ABC-1]');
+    const alteMarke = `${blobSha(text)}|2026-12-16T09:30:00.000Z|geplant`;
+    const erster = lauf(text, [{ ...stand, konflikt: alteMarke }]);
+    expect(erster.plan.ereignisse).toEqual([]);
+    expect(erster.plan.upserts).toEqual([expect.objectContaining({ tickets: 'ABC-1', still: true })]);
+    nichtsZuTun(lauf(text, erster.ideen).plan);
+  });
+});
+
 describe('Branch steht zu lange (COPI-281)', () => {
   const id = 'c'.repeat(40);
   const alt = (timestamp: unknown, sha: unknown = id) => branchHaengt({ id: sha, timestamp }, '2026-12-16T10:00:00.000Z');

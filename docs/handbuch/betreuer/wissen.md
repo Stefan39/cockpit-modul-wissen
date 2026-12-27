@@ -403,8 +403,9 @@ und derselbe `schluessel` (etwa `idee-neu:<id>`) entsteht nie zweimal. Gesendet 
 - **Nimmt das Cockpit sie nicht an,** versucht es jeder weitere Lauf erneut, auch wenn sich sonst nichts geändert hat. Nach dem
   10. Versuch bleibt sie liegen (bei einem Lauf alle 5 Minuten nach knapp einer Stunde); „Ereignisse aufteilen“ nennt sie in
   jedem Lauf als Hinweis (`console.log`).
-- **401 und 403 zählen nicht als Versuch:** da stimmt das Token nicht. Mit einem gültigen gehen die Meldungen im nächsten Lauf
-  hinaus. Die Antwort steht in der Ausgabe von „Ereignis senden“; der Lauf endet deshalb nicht rot.
+- **401 und 403 zählen nicht als Versuch:** da stimmt das Token nicht. Der übrige Abgleich läuft durch, danach endet der Lauf in
+  „Melden gestört“ mit dem Status. Den Zugang `Cockpit wissen-sync` prüfen; mit einem gültigen Token gehen die Meldungen im
+  nächsten Lauf hinaus. Endet der Lauf schon in einer anderen Störung, steht die Antwort nur in der Ausgabe von „Ereignis senden“.
 - **Selten kommt eine doppelt an:** geht die Antwort des Cockpits verloren, oder laufen zwei Ausführungen gleichzeitig, sendet der
   Agent sie noch einmal. Das Cockpit erkennt Wiederholungen nicht.
 - Gesendete Zeilen bleiben stehen; löschen lässt die Tabelle nicht zu.
@@ -482,6 +483,11 @@ Der Agent merkt sich je Datei den Blob-SHA des letzten Abgleichs (`wissen.idee.b
 seitdem geändert und wartet im Cockpit eine Entscheidung, die noch nicht im Verlauf steht,** schreibt er weder Repo noch
 Zeile, meldet einmal „Konflikt im Abgleich der Ideen“ (Glocke, Titel der Idee) und merkt sich den gemeldeten Stand in
 `wissen.idee.konflikt`. Jeder weitere Lauf prüft erneut, meldet denselben Konflikt aber nicht noch einmal.
+Auch später nicht: löst sich ein Konflikt auf und kehrt mit genau derselben Datei und derselben Entscheidung zurück, steht er in
+`konflikt`, in der Glocke aber nicht noch einmal.
+
+**Nur `tickets` geändert** (auch zusammen mit `updated`) ist kein Konflikt: ein Lauf übernimmt die Tickets, der nächste schreibt die
+Entscheidung. Neben einem schon gemeldeten Konflikt ändern sie nichts und melden nichts.
 
 **Provozieren (Probelauf):** eine Idee im Cockpit verwerfen (mit Begründung), **bevor** der nächste Lauf kommt die Datei im Repo
 ändern (etwa die Beschreibung), dann „Jetzt abgleichen“. Erwartet: kein Commit, Meldung in der Glocke, `konflikt` gesetzt,

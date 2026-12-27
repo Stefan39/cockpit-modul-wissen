@@ -201,7 +201,7 @@ export function vorlageBauen() {
       parameters: http(`={{ ${E}.cockpitUrl }}/intern/vorgaenge/auftraege?von=wissen`, { options: VOLL }),
       credentials: COCKPIT,
     },
-    // Zuunterst: n8n arbeitet den oberen Zweig zuerst ab, der übrige Abgleich läuft also durch, bevor der Lauf endet.
+    // Weit unten: n8n arbeitet den oberen Zweig zuerst ab, der übrige Abgleich läuft also durch, bevor der Lauf endet.
     {
       name: 'Aufträge gescheitert?',
       type: 'n8n-nodes-base.if',
@@ -263,18 +263,18 @@ export function vorlageBauen() {
       },
       credentials: DATENBANK,
     },
-    // Scheitert der Postgres-Knoten als Ganzes, reicht n8n trotz \`continueErrorOutput\` die Eingabe an Ausgang 0 weiter: dann
-    // fehlt die Spalte, die die Anweisung immer liefert. Ohne die Prüfung würde quittiert und gemeldet, was nicht gespeichert ist.
-    // Scheitert die Anweisung selbst (etwa ein fehlendes Recht), kommt der Fehlerausgang: auch er endet in „Speichern gestört“,
-    // sonst gälte der Lauf in n8n als erfolgreich. Der Knoten liegt unten, fertige Ideen laufen vorher durch, und im Fehlerausgang
-    // gehen vorher die Meldungen hinaus: sonst hielte eine Idee, die sich nie speichern lässt, alle auf.
+    // „Gespeichert?“ prüft die Spalte, die die Anweisung immer liefert. Sie fehlt, wenn der Postgres-Knoten als Ganzes scheitert (n8n
+    // reicht trotz `continueErrorOutput` die Eingabe an Ausgang 0 weiter), und wenn eine einzelne Idee scheitert: ihr Item
+    // `{ message, item, error }` erkennt n8n (1.80 bis mindestens 2.1) nicht als Fehler. Andere Fassungen nehmen den Fehlerausgang.
+    // Beide Wege enden in „Speichern gestört“, sonst gälte der Lauf als erfolgreich. Der Knoten liegt unten: fertige Ideen laufen
+    // vorher durch, und die Meldungen gehen hinaus, sonst hielte eine Idee, die sich nie speichern lässt, alle auf.
     { name: 'Gespeichert?', type: 'n8n-nodes-base.if', typeVersion: 2.2, position: [2680, 100], parameters: wenn('gespeichert', '$json.geschrieben !== undefined') },
     {
       name: 'Speichern gestört',
       type: 'n8n-nodes-base.stopAndError',
       typeVersion: 1,
       position: [2900, 420],
-      parameters: { errorMessage: 'wissen-sync gestört: Idee speichern (Datenbank), nichts quittiert und nichts gemeldet' },
+      parameters: { errorMessage: 'wissen-sync gestört: Idee speichern (Datenbank), diese Idee weder quittiert noch gemeldet' },
     },
     { name: 'Mit Quittung?', type: 'n8n-nodes-base.if', typeVersion: 2.2, position: [2900, 100], parameters: wenn('mit-quittung', `${PLAN}.quittung !== null`) },
     {
@@ -323,6 +323,9 @@ export function vorlageBauen() {
       },
       credentials: DATENBANK,
     },
+    // Zuunterst, damit ein falsches Token beim Melden keine andere Störung verdeckt.
+    { name: 'Meldefehler', type: 'n8n-nodes-base.code', typeVersion: 2, position: [1800, 1000], executeOnce: true, parameters: { jsCode: codeKnoten('meldefehler.js', false) } },
+    { name: 'Melden gestört', type: 'n8n-nodes-base.stopAndError', typeVersion: 1, position: [2020, 1000], parameters: { errorMessage: '={{ $json.meldung }}' } },
   ];
   knoten.forEach((k, i) => {
     k.id = `wissen-sync-${String(i + 1).padStart(2, '0')}`;
@@ -341,15 +344,16 @@ export function vorlageBauen() {
     'Ideen lesen': nach('Erfassungen lesen'),
     'Erfassungen lesen': nach('Entscheidungen lesen'),
     'Entscheidungen lesen': nach('Aufträge lesen'),
-    'Aufträge lesen': nach(['Plan', 'Meldungen lesen', 'Schreibfehler', 'Aufträge gescheitert?']),
+    'Aufträge lesen': nach(['Plan', 'Meldungen lesen', 'Schreibfehler', 'Aufträge gescheitert?', 'Meldefehler']),
     'Aufträge gescheitert?': nach('Aufträge gestört', null),
     Plan: nach(['Rückmeldung speichern', 'Mit Commit?']),
     'Mit Commit?': nach('Forgejo schreiben', 'Idee speichern'),
     'Forgejo schreiben': nach('Geschrieben?'),
     'Geschrieben?': nach('Idee speichern', null),
     Schreibfehler: nach('Schreiben gestört'),
+    Meldefehler: nach('Melden gestört'),
     'Idee speichern': nach('Gespeichert?', ['Meldungen lesen', 'Speichern gestört']),
-    'Gespeichert?': nach('Mit Quittung?', 'Speichern gestört'),
+    'Gespeichert?': nach('Mit Quittung?', ['Meldungen lesen', 'Speichern gestört']),
     'Mit Quittung?': nach('Quittieren', null),
     'Meldungen lesen': nach('Ereignisse aufteilen'),
     'Ereignisse aufteilen': nach('Ereignis senden'),

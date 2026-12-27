@@ -228,4 +228,13 @@ describe.skipIf(!testDatenbankUrl)('SQL der Vorlage (echte Datenbank)', () => {
     expect((await lesen())[0]?.tickets).toBe('JAC-1, COPI-2');
     expect(await zeit()).toEqual(vorher);
   });
+
+  it.each([[''], ['x']])('ein gekappter Verlauf lässt sich speichern, wo auch immer der Schnitt in die Emojis fällt (Ende %j)', async (ende) => {
+    const inhalt = `---\ntitle: A\n---\n\n## Verlauf\n\n- ${'😀'.repeat(6000)}${ende}`;
+    const start = { repoDateien: [{ pfad: 'ideen/a.md', sha: blobSha(inhalt), inhalt }], jetzt: '2026-12-16T10:00:00.000Z' };
+    await ausfuehren(planen(start));
+    const ideen = await lesen();
+    expect(ideen[0]?.verlauf).toMatch(ende === '' ? /^…(😀)+$/u : /^…(😀)+x$/u);
+    expect(planen({ ...start, ideen }).upserts).toEqual([]);
+  });
 });

@@ -49,7 +49,8 @@
  *   Änderungen aus dem Repo und Konflikte laufen in jedem Weg gleich. Trägt die Datei gegenüber der Zeile nur, was der Agent
  *   selbst geschrieben hat, und gilt inzwischen etwas anderes, ist das kein Konflikt: erst nachziehen, im nächsten Lauf schreiben.
  * - **Tickets aus der Datei** (`tickets`, COPI-281): die Schlüssel aus dem Frontmatter stehen als Text in der Zeile. Sie sind
- *   keine Überarbeitung der Idee: ändert sich sonst nichts Sichtbares, bleibt `aktualisiert_am` (`still`).
+ *   keine Überarbeitung der Idee: ändert sich sonst nichts Sichtbares, bleibt `aktualisiert_am` (`still`), und eine wartende
+ *   Entscheidung ist kein Konflikt: dieser Lauf zieht nach, der nächste schreibt sie.
  * - **Meldungen** (COPI-281): jedes Ereignis trägt einen `schluessel`, an dem die Datenbank dieselbe Meldung wiedererkennt
  *   (`wissen.meldung`). Gespeichert wird sie in einer Anweisung mit der Idee, gesendet danach, bis das Cockpit sie annimmt.
  *   `speichern-haengt` (`branchHaengt`) gehört zu keiner Idee: der Branch steht seit über 30 Minuten.
@@ -842,6 +843,23 @@ export function ticketsAusRepo(roh) {
 }
 
 /**
+ * Der Blob-SHA der Datei ohne die Felder `tickets` und `updated`: woran ein Konflikt seinen Stand wiedererkennt. Trägt jemand
+ * nur ein Ticket ein, ist es derselbe Konflikt. Ohne die beiden Felder ist es der SHA der Datei.
+ * @param {string} inhalt
+ */
+function konfliktStand(inhalt) {
+  const { bom, zeilen, umbrueche } = zerlegen(inhalt);
+  const ende = zaunEnde(zeilen) ?? -1;
+  const weg = new Set();
+  for (const feld of ['tickets', 'updated']) {
+    const start = feldStelle(zeilen, ende, feld) ?? -1;
+    if (start < 0) continue;
+    for (let i = start; i <= feldFolge(zeilen, start, ende).letzte; i += 1) weg.add(i);
+  }
+  return blobSha(bom + zeilen.map((z, i) => (weg.has(i) ? '' : z + (umbrueche[i] ?? ''))).join(''));
+}
+
+/**
  * Die Schlüssel erledigter Aufträge „Ticket erzeugen“ je Idee, ältester zuerst. Die API liefert jüngste zuerst.
  * @param {Auftrag[]} auftraege
  */
@@ -1003,14 +1021,15 @@ function anfang(text) {
 }
 
 /**
- * Der Verlauf für die Zeile: das Ende bleibt.
+ * Der Verlauf für die Zeile: das Ende bleibt. Fällt der Schnitt mitten in ein Surrogat-Paar, entfällt die übrige Hälfte: die
+ * Datenbank lehnt sie ab.
  * @param {string} text
  * @returns {string | null}
  */
 function kappen(text) {
   const t = text.trim();
   if (t === '') return null;
-  return t.length <= MAX_TEXT ? t : '…' + t.slice(t.length - MAX_TEXT + 1);
+  return t.length <= MAX_TEXT ? t : '…' + t.slice(t.length - MAX_TEXT + 1).replace(/^[\udc00-\udfff]/, '');
 }
 
 /**
@@ -1413,7 +1432,10 @@ export function planen(eingabe) {
     const nurEigenes =
       schreibweg !== 'direkt' && aktion !== null && alt !== undefined && !unveraendert &&
       (eigeneEintraege(alt, ausRepo, verlauf) || (unberuehrt(alt, ausRepo, ausRepo.verlauf, undefined) && nurTicketsErgaenzt(d.inhalt, schluessel ?? [], alt.blob_sha)));
-    if (nurEigenes) aktion = null;
+    // Nur die Tickets sind anders, das ist keine Überarbeitung: ebenfalls erst nachziehen, der nächste Lauf schreibt. Ein schon
+    // gemeldeter Konflikt bleibt einer.
+    const nurTickets = alt !== undefined && (alt.tickets ?? null) !== ausRepo.tickets && unberuehrt(alt, ausRepo, ausRepo.verlauf, undefined);
+    if (nurEigenes || (nurTickets && !unveraendert && alt.konflikt === null)) aktion = null;
     /** @param {string} inhalt */
     const mitTickets = (inhalt) => {
       if (schluessel === undefined) return null;
@@ -1452,17 +1474,19 @@ export function planen(eingabe) {
         continue;
       }
     } else if (aktion !== null && ausRepo.status !== aktion.ziel) {
-      const marke = `${ausRepo.blob_sha ?? d.sha}|${aktion.marke}`.slice(0, 200);
+      const marke = `${konfliktStand(d.inhalt)}|${aktion.marke}`.slice(0, 200);
+      // Bis 0.4.0 stand in der Marke der SHA der ganzen Datei: derselbe Konflikt, still umstellen.
+      const gemeldet = [marke, `${ausRepo.blob_sha ?? d.sha}|${aktion.marke}`.slice(0, 200)];
       plan.konflikte.push({ idee: id, pfad: d.pfad, grund: `Datei im Repo geändert, Stand „${aktion.ziel}“ aus dem Cockpit (${aktion.marke}) noch nicht übernommen` });
-      if (alt?.konflikt !== marke) {
+      if (alt === undefined || alt.konflikt === null || !gemeldet.includes(alt.konflikt)) {
         // Nie eine gelöschte Zeile durchreichen: dann die Zeile aus der Datei, ohne `blob_sha` (gilt weiter als geändert).
         const basis = alt !== undefined && alt.geloescht_am === null ? alt : { ...ausRepo, blob_sha: null };
         // Die Marke allein ist keine Änderung; steht in der Datei Überarbeitetes, ist die Idee wieder eine Aufgabe.
         const still = basis === alt && unberuehrt(alt, ausRepo, ausRepo.verlauf, undefined);
         plan.upserts.push({ ...basis, konflikt: marke, tickets: ausRepo.tickets ?? null, ...(still ? { still } : {}) });
         plan.ereignisse.push(ereignis('konflikt', ausRepo, { stand: marke }));
-      } else if (alt.geloescht_am === null && (alt.tickets ?? null) !== ausRepo.tickets) {
-        plan.upserts.push({ ...alt, tickets: ausRepo.tickets ?? null, still: true });
+      } else if (alt.geloescht_am === null && (alt.konflikt !== marke || (alt.tickets ?? null) !== ausRepo.tickets)) {
+        plan.upserts.push({ ...alt, konflikt: marke, tickets: ausRepo.tickets ?? null, still: true });
       }
       continue;
     }
@@ -1482,7 +1506,6 @@ export function planen(eingabe) {
     if (alt === undefined || !zeileGleich(alt, ausRepo)) {
       // Nachziehen ohne Zutun eines Menschen: dieselbe Datei wird anders gelesen (Update), aufgelöste Konfliktmarke, oder
       // der Commit steht schon im Repo (seine Antwort oder das Speichern ging verloren). Ebenso, wenn nur die Tickets anders sind.
-      const nurTickets = alt !== undefined && (alt.tickets ?? null) !== ausRepo.tickets && unberuehrt(alt, ausRepo, ausRepo.verlauf, undefined);
       let still = alt !== undefined && (nurEigenes || nurTickets || ungeaendert(alt, ausRepo) || (alt.konflikt !== null && unberuehrt(alt, ausRepo, ausRepo.verlauf, e?.wert)));
       if (!still && alt !== undefined && e !== undefined && ausRepo.status === e.wert && letzte?.am === e.am && letzte?.wert === e.wert) {
         const davor = verlaufOhneEintrag(verlauf, e);

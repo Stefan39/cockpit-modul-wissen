@@ -13,7 +13,7 @@ import { VORLAGE_DATEI } from '../scripts/vorlage-bauen.mjs';
 import { antwort, forgejo, uebernehmenUndLoeschen, type Zweige } from './forgejo.js';
 import { ideenLeeren } from './hilfen.js';
 import { instanzAnlegen, type Instanz } from './instanz.js';
-import { ausfuehren, type Anfrage, type Antwort, type Workflow } from './n8n.js';
+import { ausfuehren, type Anfrage, type Antwort, type Fehlerform, type Workflow } from './n8n.js';
 import { paketLesen } from './paket.js';
 
 const workflow = JSON.parse(readFileSync(VORLAGE_DATEI, 'utf8')) as Workflow;
@@ -47,6 +47,7 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
   let auftraege: () => Antwort;
   let anfragen: Anfrage[];
   let wirftGanz: string | undefined;
+  let fehlerform: Fehlerform | undefined;
   /** Antwort des Cockpits auf `POST /intern/ereignis`. */
   let ereignisAntwort: (anfrage: Anfrage) => Antwort;
   let sqlFehler: ((query: string, parameter: unknown[]) => boolean) | undefined;
@@ -78,7 +79,7 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
   }
 
   const lauf = (vorlage = workflow): Promise<Set<string>> =>
-    ausfuehren(vorlage, { http, sql, lauf: '1', wirftGanz });
+    ausfuehren(vorlage, { http, sql, lauf: '1', wirftGanz, fehlerform });
   const gesendet = (teil: string): Anfrage[] => anfragen.filter((a) => a.url.pathname.includes(teil));
 
   beforeAll(async () => {
@@ -100,6 +101,7 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
     erfassungen = [];
     anfragen = [];
     wirftGanz = undefined;
+    fehlerform = undefined;
     sqlFehler = undefined;
     ereignisAntwort = () => antwort({ id: '1' }, 201);
     auftraege = () =>
@@ -152,7 +154,10 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
     expect(gesendet('/intern/ereignis')).toEqual([]);
   });
 
-  it('„Idee speichern“ scheitert an der Datenbank (Fehlerausgang): der Lauf endet als gestört, der nächste holt Quittung und Meldung nach', async () => {
+  const FEHLERFORMEN: [Fehlerform][] = [['mitItem'], ['nurError']];
+
+  it.each(FEHLERFORMEN)('„Idee speichern“ scheitert an der Datenbank (Fehler von n8n: %s): der Lauf endet als gestört, der nächste holt Quittung und Meldung nach', async (form) => {
+    fehlerform = form;
     erfassungen = [neueErfassung];
     sqlFehler = (query) => query.includes('INSERT INTO wissen.idee');
     await expect(lauf()).rejects.toThrow(/Idee speichern/);
@@ -168,7 +173,8 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
     expect(gesendet('/intern/ereignis').map((a) => a.rumpf)).toEqual([expect.stringContaining('wissen.idee-neu')]);
   });
 
-  it('scheitert nur eine von zwei Ideen, wird die andere fertig, bevor der Lauf als gestört endet', async () => {
+  it.each(FEHLERFORMEN)('scheitert nur eine von zwei Ideen (Fehler von n8n: %s), wird die andere fertig und gemeldet, bevor der Lauf als gestört endet', async (form) => {
+    fehlerform = form;
     erfassungen = [neueErfassung, { ...neueErfassung, id: '4', werte: { titel: 'Kaputt', bereich: 'Technik' } }];
     sqlFehler = (query, parameter) => query.includes('INSERT INTO wissen.idee') && Buffer.from(String(parameter[0]), 'base64').toString('utf8').includes('Kaputt');
     await expect(lauf()).rejects.toThrow(/Idee speichern/);
@@ -222,12 +228,43 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
       }
     });
 
-    it.each([[401], [403]])('%i (Token) zählt nicht als Versuch', async (status) => {
-      ereignisAntwort = () => antwort({}, status);
-      for (let i = 0; i < 12; i += 1) expect(await zaehlen()).toBe(1);
+    it.each(FEHLERFORMEN)('eine Idee, die sich nie speichern lässt (Fehler von n8n: %s), hält ältere Meldungen nicht auf', async (form) => {
+      fehlerform = form;
+      ereignisAntwort = keineAntwort;
+      await lauf();
+      ereignisAntwort = () => antwort({ id: '1' }, 201);
+      erfassungen = [];
+      dateien.set('ideen/kaputt.md', '---\ntitle: Kaputt\nstatus: open\n---\n');
+      sqlFehler = (query, parameter) => query.includes('INSERT INTO wissen.idee') && Buffer.from(String(parameter[0]), 'base64').toString('utf8').includes('Kaputt');
+      anfragen = [];
+      await expect(lauf()).rejects.toThrow(/Idee speichern.*diese Idee weder quittiert noch gemeldet/);
+      expect(gesendet('/intern/ereignis')).toHaveLength(1);
+      expect(await meldungen()).toEqual([{ schluessel: 'idee-neu:neu', versuche: 1, gesendet: true }]);
+    });
+
+    it.each([[401], [403]])('%i (Token): alles andere läuft durch, der Lauf endet rot, es zählt nicht als Versuch', async (status) => {
+      ereignisAntwort = () => antwort({ fehler: 'GEHEIMER-GRUND' }, status);
+      const rot = `Error: wissen-sync gestört: Melden ans Cockpit (HTTP ${String(status)}), der übrige Abgleich ist gelaufen`;
+      expect(await lauf().then(() => '', String)).toBe(rot);
+      expect(gesendet('/uebernommen')).toHaveLength(1);
+      expect((await pool.query("SELECT 1 FROM wissen.idee WHERE id = 'neu'")).rowCount).toBe(1);
+      for (let i = 0; i < 11; i += 1) expect(await lauf().then(() => '', String)).toBe(rot);
       ereignisAntwort = () => antwort({ id: '1' }, 201);
       expect(await zaehlen()).toBe(1);
       expect(await meldungen()).toEqual([{ schluessel: 'idee-neu:neu', versuche: 0, gesendet: true }]);
+    });
+
+    it('401 verdeckt keine andere Störung', async () => {
+      ereignisAntwort = () => antwort({}, 401);
+      auftraege = () => antwort({}, 500);
+      await expect(lauf()).rejects.toThrow(/Aufträge lesen/);
+      auftraege = () => antwort({ auftraege: [] });
+      erfassungen = [{ ...neueErfassung, id: '4', werte: { titel: 'Zweite', bereich: 'Technik' } }];
+      forgejoStatt = (a) => (a.methode === 'POST' ? antwort({}, 403) : undefined);
+      await expect(lauf()).rejects.toThrow(/Schreiben ins Repo/);
+      forgejoStatt = undefined;
+      sqlFehler = (query) => query.includes('INSERT INTO wissen.idee');
+      await expect(lauf()).rejects.toThrow(/Idee speichern/);
     });
 
     it('jede Meldung für sich: eine abgelehnte hält die andere nicht auf', async () => {
@@ -743,6 +780,40 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
       await lauf(ueberBranch);
       expect(insRepo()).toHaveLength(2);
       expect(uebernehmen()).toBe(true);
+    });
+
+    describe.each(['direkt', 'branch', 'aus'])('nur „tickets“ von Hand geändert, Weg %s', (schreiben) => {
+      const vorlage = mitEinstellungen({ schreiben });
+      const ALT = new Date('2026-12-01T00:00:00Z');
+      const tickets = async (): Promise<unknown> => (await pool.query<{ tickets: string | null }>("SELECT tickets FROM wissen.idee WHERE id = 'suche'")).rows[0]?.tickets;
+
+      it('während eine Entscheidung wartet: kein Konflikt, der nächste Lauf schreibt sie', async () => {
+        gilt({ wert: 'geplant' });
+        dateien.set('ideen/suche.md', OFFEN.replace('status: open', 'status: open\ntickets: [ABC-1]'));
+        await lauf(vorlage);
+        expect(await zeile()).toMatchObject({ konflikt: null, aktualisiert_am: ALT });
+        expect([await tickets(), gemeldet(), insRepo()]).toEqual(['ABC-1', [], []]);
+        await lauf(vorlage);
+        expect(insRepo()).toHaveLength(schreiben === 'aus' ? 0 : 1);
+        if (schreiben === 'branch') expect(uebernehmen()).toBe(true);
+        await lauf(vorlage);
+        if (schreiben !== 'aus') expect(dateien.get('ideen/suche.md')).toMatch(/\nstatus: planned\ntickets: \[ABC-1\]\n/);
+        expect(await zeile()).toMatchObject({ konflikt: null, aktualisiert_am: ALT });
+        expect(gemeldet()).toEqual([]);
+      });
+
+      it('neben einem gemeldeten Konflikt: keine zweite Meldung, „Zuletzt geändert“ bleibt', async () => {
+        gilt({ wert: 'geplant' });
+        const vonHand = OFFEN.replace('Text.', 'Von Hand geändert.');
+        dateien.set('ideen/suche.md', vonHand);
+        await lauf(vorlage);
+        await pool.query("UPDATE wissen.idee SET aktualisiert_am = '2026-12-01T00:00:00Z'");
+        const vorher = await zeile();
+        dateien.set('ideen/suche.md', vonHand.replace('status: open', 'status: open\ntickets: [ABC-1]'));
+        await lauf(vorlage);
+        expect(await zeile()).toEqual(vorher);
+        expect([await tickets(), gemeldet(), insRepo()]).toEqual(['ABC-1', ['wissen.konflikt'], []]);
+      });
     });
 
     describe.each(['direkt', 'branch'])('Antwort beim Schreiben, Weg %s', (schreiben) => {

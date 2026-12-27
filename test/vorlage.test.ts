@@ -46,6 +46,7 @@ interface Item {
 function ausfuehren(name: string, daten: Record<string, Record<string, unknown>[]>, eingabe: Record<string, unknown>[] = []): Item[] {
   const items = (knotenName: string): Item[] => (daten[knotenName] ?? []).map((json) => ({ json }));
   const $ = (knotenName: string): unknown => ({
+    isExecuted: knotenName in daten,
     first: () => items(knotenName)[0] ?? { json: {} },
     all: () => items(knotenName),
     itemMatching: (i: number) => items(knotenName)[i],
@@ -281,6 +282,14 @@ describe('Vorlage wissen-sync', () => {
       } finally {
         protokoll.mockRestore();
       }
+    });
+
+    it('Meldefehler: nur 401 und 403, je Status einmal', () => {
+      const lauf = (...antworten: Record<string, unknown>[]) => ausfuehren('Meldefehler', { 'Ereignis senden': antworten }).map((i) => i.json);
+      expect(lauf({ statusCode: 201 }, { statusCode: 500 }, { error: { message: 'x' } })).toEqual([]);
+      expect(lauf({ statusCode: 401 }, { statusCode: 201 }, { statusCode: 401 }, { statusCode: 403 })).toEqual([
+        { meldung: 'wissen-sync gestört: Melden ans Cockpit (HTTP 401, HTTP 403), der übrige Abgleich ist gelaufen' },
+      ]);
     });
 
     it('upsertParameter: ohne Idee nur die Meldungen, ohne beides null', () => {

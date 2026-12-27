@@ -275,7 +275,7 @@ gewählte Bereich; bei „Sonstiges“ entfällt das Feld), `created`, `updated`
 `cockpit_id` noch `cockpit_erfassung`; umbenannt ist sie damit für das Cockpit eine neue Idee. Eine schon geschriebene
 Erfassung erkennt der Agent in beiden Formaten an `cockpit_erfassung` oder `source`.
 
-In vorhandenen Dateien ändert der Agent nur die Zeilen `status` und `updated` und den Abschnitt `## Verlauf`. Ist die
+In vorhandenen Dateien ändert der Agent nur die Zeilen `status`, `updated` und `tickets` und den Abschnitt `## Verlauf`. Ist die
 Schreibweise nicht eindeutig (etwa ein doppeltes Feld oder `"status":`), bleibt die Datei unangetastet; der Lauf nennt sie
 als Hinweis, und die Entscheidung gilt weiter im Cockpit. Von einer Beschreibung über 10.000 Zeichen zeigt das Cockpit den
 Anfang, von einem Verlauf darüber das Ende. Unbekannte Werte gelten als offen. Commits tragen den Autor `wissen-sync` und die Nachricht

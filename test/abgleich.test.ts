@@ -992,7 +992,6 @@ describe('Dateien, die kein gültiges UTF-8 sind', () => {
   });
 });
 
-/** Eine längst gelöschte Zeile: `wissen.idee` ist nicht leer, also kein erster Lauf (der meldet keine Repo-Dateien). */
 /** Die Datei nach einem Lauf, in dem `wert` für die unveränderte Datei `inhalt` gilt. */
 function nachEntscheidung(inhalt: string, wert: string, teil: Partial<Eingabe> = {}, begruendung: string | null = null): Plan {
   const repo = datei('ideen/suche.md', inhalt);
@@ -1191,6 +1190,67 @@ describe.each(['standard', 'wissensbasis'] as const)('Lesen im Format %s (COPI-2
   });
 });
 
+describe('Kommentar hinter einem Wert in Anführungszeichen (COPI-281)', () => {
+  it.each(['"done" # fertig', "'superseded' # x"])('status: %s gilt als erledigt, keine Entscheidung überschreibt ihn', (wert) => {
+    const plan = nachEntscheidung(`---\nstatus: ${wert}\n---\nText.\n`, 'verworfen');
+    expect(plan.commits).toEqual([]);
+    expect(plan.upserts[0]?.status).toBe('erledigt');
+  });
+
+  it("status: 'planned' # x gilt als geplant", () => {
+    const plan = planen(eingabe({ repoDateien: [datei('ideen/a.md', "---\nstatus: 'planned' # x\n---\n")] }));
+    expect(plan.upserts[0]?.status).toBe('geplant');
+  });
+
+  it('gilt auch für title, cockpit_id, source und cockpit_erfassung', () => {
+    expect(frontmatterLesen('---\ntitle: "A # B" # x\n---\n').daten.title).toBe('A # B');
+    for (const feld of ['source: "cockpit:erfassung-17" # x', "cockpit_erfassung: '17' # x"]) {
+      const inhalt = `---\ntitle: 'Neu' # x\ncockpit_id: "eigene" # x\n${feld}\n---\n`;
+      const plan = planen(eingabe({ repoDateien: [datei('ideen/neu.md', inhalt)], erfassungen: [erfassung('17', { titel: 'Neu' })] }));
+      expect(plan.commits).toEqual([]);
+      expect(plan.quittungen).toEqual([{ idee: 'eigene', erfassung: '17', vorgang_id: 'eigene' }]);
+      expect(plan.upserts[0]?.titel).toBe('Neu');
+    }
+  });
+});
+
+describe('Nachbesserungen aus der Prüfung (COPI-281)', () => {
+  it.each(['a\r\nb\n\n\n', 'a\rb\n\n\n'])('LF-Kopf, CR im Text ohne ## Verlauf: Leerzeilen am Ende bleiben (%j)', (text) => {
+    const inhalt = nachEntscheidung(`---\nstatus: open\nupdated: 2026-12-16\n---\n${text}`, 'verworfen').commits[0]?.inhalt ?? '';
+    expect(inhalt.startsWith(`---\nstatus: rejected\nupdated: 2026-12-16\n---\n${text}## Verlauf`)).toBe(true);
+  });
+
+  it.each([
+    ['Flow-Mapping', '{status: open}'],
+    ['ganz eingerückt', '  title: A\n  status: open'],
+    ['eingerückt nach Kommentar', '# x\n\n  status: open'],
+  ])('Kopf als %s: felderSetzen und ticketsEintragen liefern null', (_name, kopf) => {
+    const inhalt = `---\n${kopf}\n---\nText.\n`;
+    expect(felderSetzen(inhalt, { status: 'planned' })).toBeNull();
+    expect(ticketsEintragen(inhalt, ['ABC-7'])).toBeNull();
+  });
+
+  const ticket: Auftrag = { id: '1', vorgang_id: 'suche', faehigkeit: 'ticket', schluessel: 'ABC-7', url: 'https://x.example/ABC-7', erledigt_am: JETZT };
+
+  it('Status nicht eindeutig, tickets eindeutig: nur das Ticket wird eingetragen', () => {
+    const vorher = '---\nstatus: open\nstatus: open\n---\nText.\n';
+    const plan = nachEntscheidung(vorher, 'verworfen', { auftraege: [ticket] });
+    expect(plan.commits.map((c) => c.inhalt)).toEqual(['---\nstatus: open\nstatus: open\ntickets: [ABC-7]\n---\nText.\n']);
+    expect(plan.commits[0]?.nachricht).toContain('Ticket ABC-7 eingetragen');
+    expect(plan.konflikte).toEqual([]);
+    expect(plan.ereignisse).toEqual([]);
+    expect(plan.hinweise).toHaveLength(1);
+  });
+
+  it('auch tickets nicht eindeutig: kein Commit, zwei Hinweise', () => {
+    const plan = nachEntscheidung('---\n{status: open}\n---\n', 'verworfen', { auftraege: [ticket] });
+    expect(plan.commits).toEqual([]);
+    expect(plan.konflikte).toEqual([]);
+    expect(plan.hinweise).toHaveLength(2);
+  });
+});
+
+/** Eine längst gelöschte Zeile: `wissen.idee` ist nicht leer, also kein erster Lauf (der meldet keine Repo-Dateien). */
 const ALT_GELOESCHT = zeile('laengst-weg', 'ideen/laengst-weg.md', { geloescht: true });
 
 function zeile(id: string, pfad: string, extra: Partial<IdeeZeile> & { geloescht?: boolean } = {}): IdeeZeile {

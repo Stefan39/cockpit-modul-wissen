@@ -363,7 +363,9 @@ const SCHLUESSEL_ZEILE = /^([A-Za-z_][A-Za-z0-9_-]*):(?:[ \t]+(.*))?$/;
 
 /** @param {string} roh */
 function skalarLesen(roh) {
-  const text = roh.trim();
+  let text = roh.trim();
+  // Hinter einem Anführungszeichen erst den Kommentar abtrennen; zerfällt es nicht eindeutig, bleibt der Text ganz.
+  if (text.startsWith('"') || text.startsWith("'")) text = wertUndKommentar(text)?.wert ?? text;
   if (text.startsWith('"')) {
     try {
       return String(JSON.parse(text));
@@ -546,7 +548,10 @@ function zaunEnde(zeilen) {
   // Ein Zaun mit Zusatz: ein eigenes Frontmatter davor wäre das zweite.
   if (erste !== '---') return /^---(\s|$)/.test(erste) ? null : -1;
   const ende = zeilen.findIndex((z, i) => i > 0 && /^(---|\.\.\.)\s*$/.test(z));
-  return ende > 0 && /^(---|\.\.\.)$/.test(zeilen[ende] ?? '') ? ende : null;
+  if (ende < 0 || !/^(---|\.\.\.)$/.test(zeilen[ende] ?? '')) return null;
+  // Ein Kopf als `{…}` oder ganz eingerückt: ein Feld am Zeilenanfang ergäbe ungültiges YAML.
+  const inhalt = zeilen.slice(1, ende).find((z) => z.trim() !== '' && !z.trim().startsWith('#'));
+  return /^[\s{[]/.test(inhalt ?? '') ? null : ende;
 }
 
 /**
@@ -982,16 +987,16 @@ function letzteEntscheidung(verlauf) {
 }
 
 /**
- * Ob das Frontmatter etwas hat, das nur zeilengenaues Ändern erhält: BOM, anderer Umbruch als `\n`, Leer- oder Kommentarzeile.
+ * Ob die Datei etwas hat, das nur zeilengenaues Ändern erhält: irgendwo CR, im Frontmatter BOM, Leer- oder Kommentarzeile.
  * @param {string} inhalt
  */
 function vonHand(inhalt) {
+  if (inhalt.includes('\r')) return true;
   const datei = zerlegen(inhalt);
   const ende = zaunEnde(datei.zeilen) ?? -1;
   if (ende < 0) return false;
   return (
     datei.bom !== '' ||
-    datei.umbrueche.slice(0, ende + 1).some((u) => u !== '\n') ||
     datei.zeilen.slice(1, ende).some((z) => z.trim() === '' || z.trim().startsWith('#'))
   );
 }
@@ -1281,14 +1286,14 @@ export function planen(eingabe) {
       return ergebnis;
     };
 
-    if (aktion !== null && unveraendert) {
-      const gesetzt = felderSetzen(d.inhalt, { status: statusNachRepo(aktion.ziel, format) ?? 'open', updated: datum(jetzt) });
-      if (gesetzt === null) {
-        plan.hinweise.push(`${d.pfad}: Entscheidung nicht geschrieben, Schreibweise von Frontmatter, „status“ oder „updated“ nicht eindeutig`);
-        // Die Zeile zieht trotzdem nach; kein Konflikt, denn kein Mensch hat die Datei seither geändert.
-        if (!zeileGleich(alt, ausRepo)) plan.upserts.push({ ...ausRepo, ...(ungeaendert(alt, ausRepo) ? { still: true } : {}) });
-        continue;
-      }
+    const gesetzt = aktion !== null && unveraendert ? felderSetzen(d.inhalt, { status: statusNachRepo(aktion.ziel, format) ?? 'open', updated: datum(jetzt) }) : undefined;
+    if (gesetzt === null) {
+      plan.hinweise.push(`${d.pfad}: Entscheidung nicht geschrieben, Schreibweise von Frontmatter, „status“ oder „updated“ nicht eindeutig`);
+      // Kein Konflikt, denn kein Mensch hat die Datei seither geändert: weiter wie ohne Entscheidung (Tickets, Zeile).
+      aktion = null;
+    }
+
+    if (aktion !== null && typeof gesetzt === 'string') {
       const entschieden = verlaufAnhaengen(gesetzt, aktion.eintraege.join('\n'), vonHand(d.inhalt));
       const inhalt = mitTickets(entschieden)?.inhalt ?? entschieden;
       const neu = { pfad: d.pfad, sha: blobSha(inhalt), inhalt };

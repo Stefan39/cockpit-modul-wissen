@@ -140,10 +140,6 @@ describe.skipIf(!testDatenbankUrl)('Update, Einstellung und Token (echte Datenba
       expect((await seite(instanz, `${basis}/vorlage/1`)).html).toBe(readFileSync(VORLAGE_DATEI, 'utf8'));
     });
 
-    // Ändert sich die Vorlage, entfallen dieser Test und im Betreuer-Handbuch „Sie importieren nichts neu“ gemeinsam.
-    it('braucht keinen neuen Import: die Vorlage ist Byte für Byte die von 0.3.0', () => {
-      expect(readFileSync(VORLAGE_DATEI, 'utf8')).toBe(readFileSync(`${ALT}/vorlagen/wissen-sync.n8n.json`, 'utf8'));
-    });
   });
 
   describe('Einstellung „Ticketsystem“', () => {

@@ -178,6 +178,23 @@ describe('Vorlage wissen-sync', () => {
       }
     });
 
+    it.each([
+      ['wissensbasis', 'unsortiert'],
+      ['anderes', 'technik'],
+      [undefined, 'technik'],
+    ])('Plan: Einstellung format %s', (format, area) => {
+      const [schritt] = ausfuehren('Plan', {
+        Einstellungen: [{ ...einstellungen, ...(format === undefined ? {} : { format }) }],
+        'Forgejo Ordner lesen': [{ statusCode: 404, body: {} }],
+        'Datei lesen': [{ statusCode: 200, body: { version: '9.0.0' } }],
+        'Ideen lesen': [{}],
+        'Erfassungen lesen': [{ erfassungen: [{ id: '3', werte: { titel: 'Neu', bereich: 'Technik' }, von: { id: 'konto-1', name: 'Anna' }, am: '2026-12-16T09:00:00.000Z' }] }],
+        'Entscheidungen lesen': [{ entscheidungen: [] }],
+        'Aufträge lesen': [{ statusCode: 200, body: { auftraege: [] } }],
+      });
+      expect((schritt?.json.commit as { inhalt: string }).inhalt).toContain(`\narea: ${area}\n`);
+    });
+
     it('Plan: 404 auf ideen/ bei lebenden Ideen bricht ab, ohne Ideen ist es ein leeres Repo', () => {
       const daten = (ideen: Record<string, unknown>[]): Record<string, Record<string, unknown>[]> => ({
         Einstellungen: [einstellungen],

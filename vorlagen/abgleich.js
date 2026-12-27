@@ -19,8 +19,14 @@
  * - **Kennung** einer Datei (`wissen.idee.id`, Frontmatter `cockpit_id`): zuerst die Zeile mit demselben Pfad, sonst eine
  *   gültige und freie `cockpit_id` (Umbenennen behält so die Idee), sonst aus dem Dateinamen (`slug`), eindeutig mit `-2`, `-3`.
  *   Eine Datei ohne `cockpit_id`, die umbenannt wird, ist für das Cockpit eine neue Idee.
+ * - **Format** (`format`, COPI-281): `standard` (Vorgabe) oder `wissensbasis`. Es bestimmt nur, was geschrieben wird: die
+ *   Statuswörter und die Felder einer neuen Datei. `wissensbasis` kennt weder `cockpit_id` noch `cockpit_erfassung`; die
+ *   Erfassung steht in `source: "cockpit:erfassung-<nr>"`, der Bereich als Tag neben `area: unsortiert`. Gelesen wird in
+ *   beiden Formaten gleich.
+ * - **Schonend ändern** (`felderSetzen`): In vorhandenen Dateien ändern sich nur die Zeilen der genannten Felder und der
+ *   Verlauf. Ist die Schreibweise nicht eindeutig, bleibt die Datei unangetastet, mit Hinweis.
  * - **Erfassung** → Datei `ideen/<slug des Titels>.md` mit `status: open`, Quittung mit der Kennung, Ereignis `idee-neu`.
- *   `cockpit_erfassung` im Frontmatter erkennt eine schon geschriebene Erfassung wieder: kein zweiter Commit, nur die
+ *   `cockpit_erfassung` oder `source` im Frontmatter erkennt eine schon geschriebene Erfassung wieder: kein zweiter Commit, nur die
  *   Quittung, und das Ereignis, falls die Zeile noch fehlt (Speichern scheiterte, also wurde nie gemeldet).
  * - **Entscheidung** (geltend, Wert einer Option): übernommen ist sie, wenn der **letzte** Entscheidungseintrag im
  *   Abschnitt `## Verlauf` (ungekürzt) `- <am> · Entscheidung: <wert>` genau sie nennt. Ist der letzte Eintrag jünger als die
@@ -54,7 +60,7 @@
  * @typedef {{ id: string, vorgang_id: string, faehigkeit: string, schluessel: string, url: string, erledigt_am: string }} Auftrag
  * @typedef {{
  *   repoDateien: RepoDatei[], ideen: IdeeZeile[], erfassungen: Erfassung[], entscheidungen: Entscheidung[],
- *   auftraege?: Auftrag[], jetzt: string
+ *   auftraege?: Auftrag[], jetzt: string, format?: Format
  * }} Eingabe
  * @typedef {{ idee: string, pfad: string, inhalt: string, sha: string | null, neuer_sha: string, nachricht: string }} Commit
  * @typedef {{ idee: string, erfassung: string, vorgang_id: string }} Quittung
@@ -64,6 +70,7 @@
  * @typedef {{ upserts: IdeeZeile[], commits: Commit[], quittungen: Quittung[], ereignisse: Ereignis[], konflikte: Konflikt[], rueckmeldungen: Rueckmeldung[], hinweise: string[] }} Plan
  * @typedef {{ idee: string, commit: Commit | null, upsert: IdeeZeile | null, quittung: Quittung | null, ereignisse: EreignisRumpf[], rueckmeldung: Rueckmeldung | null }} Schritt
  * @typedef {string | string[]} FrontmatterWert
+ * @typedef {'standard' | 'wissensbasis'} Format
  */
 
 export const MODUL = 'wissen';
@@ -81,13 +88,24 @@ const MAX_ENTSCHEIDUNGEN = 500;
 /** Form eines Jira-Schlüssels. Nur was so aussieht, kommt in eine Datei. */
 const TICKET_SCHLUESSEL = /^[A-Z][A-Z0-9_]{1,19}-[1-9][0-9]{0,9}$/;
 
-/** Repo-Status (englisch, wie in `~/Wissen`) → Wert im Cockpit. */
+/** Repo-Status (englisch) → Wert im Cockpit, beim Lesen für beide Formate. */
 const STATUS_NACH_COCKPIT = /** @type {Record<string, string>} */ ({
   open: 'offen',
   planned: 'geplant',
   immature: 'nicht_ausgereift',
   rejected: 'verworfen',
   done: 'erledigt',
+  dropped: 'verworfen',
+  draft: 'nicht_ausgereift',
+  active: 'geplant',
+  superseded: 'erledigt',
+  archived: 'erledigt',
+});
+
+/** Wert im Cockpit → Repo-Status, beim Schreiben je Format. */
+const STATUS_NACH_REPO = /** @type {Record<Format, Record<string, string>>} */ ({
+  standard: { offen: 'open', geplant: 'planned', nicht_ausgereift: 'immature', verworfen: 'rejected', erledigt: 'done' },
+  wissensbasis: { offen: 'open', geplant: 'planned', nicht_ausgereift: 'draft', verworfen: 'dropped', erledigt: 'done' },
 });
 
 /** Werte, die eine Entscheidung im Cockpit haben kann (die Optionen im Manifest). */
@@ -111,13 +129,12 @@ export function statusNachCockpit(repoStatus) {
 
 /**
  * @param {unknown} wert
+ * @param {Format} [format]
  * @returns {string | null} der Repo-Status, `null` für Unbekanntes
  */
-export function statusNachRepo(wert) {
-  for (const [repo, cockpit] of Object.entries(STATUS_NACH_COCKPIT)) {
-    if (cockpit === wert) return repo;
-  }
-  return null;
+export function statusNachRepo(wert, format = 'standard') {
+  const tabelle = STATUS_NACH_REPO[format];
+  return typeof wert === 'string' && Object.hasOwn(tabelle, wert) ? (tabelle[wert] ?? null) : null;
 }
 
 /**
@@ -491,6 +508,133 @@ export function frontmatterSchreiben(daten, rumpf, roh = {}) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Zeilengenau ändern: jede nicht betroffene Zeile bleibt Byte für Byte stehen, auch BOM und der Zeilenumbruch je Zeile
+
+/**
+ * Zerlegt einen Text in Zeilen und deren Umbrüche. `einfuegen` setzt neue Zeilen vor `stelle`; sie bekommen den Umbruch der
+ * Zeile `nachbar`.
+ * @param {string} inhalt
+ * @param {string} [ersatz] Umbruch, wenn es keinen Nachbarn mit einem gibt
+ */
+function zerlegen(inhalt, ersatz = '\n') {
+  const bom = inhalt.startsWith('\ufeff') ? '\ufeff' : '';
+  // Abwechselnd Zeile und Umbruch.
+  const teile = inhalt.slice(bom.length).split(/(\r\n|\r|\n)/);
+  const zeilen = teile.filter((_, i) => i % 2 === 0);
+  const umbrueche = teile.filter((_, i) => i % 2 === 1);
+  return {
+    bom,
+    zeilen,
+    umbrueche,
+    fertig: () => bom + zeilen.map((z, i) => z + (umbrueche[i] ?? '')).join(''),
+    /** @param {number} stelle @param {string[]} neue @param {number} nachbar */
+    einfuegen(stelle, neue, nachbar) {
+      const umbruch = umbrueche[nachbar] ?? umbrueche[nachbar - 1] ?? ersatz;
+      zeilen.splice(stelle, 0, ...neue);
+      umbrueche.splice(stelle, 0, ...neue.map(() => umbruch));
+    },
+  };
+}
+
+/**
+ * Die Zeile des schließenden Zauns.
+ * @param {string[]} zeilen
+ * @returns {number | null} -1 = kein Frontmatter; `null` = ein Zaun, der sich nicht eindeutig lesen lässt
+ */
+function zaunEnde(zeilen) {
+  const erste = zeilen[0] ?? '';
+  // Ein Zaun mit Zusatz: ein eigenes Frontmatter davor wäre das zweite.
+  if (erste !== '---') return /^---(\s|$)/.test(erste) ? null : -1;
+  const ende = zeilen.findIndex((z, i) => i > 0 && /^(---|\.\.\.)\s*$/.test(z));
+  return ende > 0 && /^(---|\.\.\.)$/.test(zeilen[ende] ?? '') ? ende : null;
+}
+
+/**
+ * Sucht ein Feld im Frontmatter.
+ * @param {string[]} zeilen
+ * @param {number} ende Zeile des schließenden Zauns
+ * @param {string} schluessel
+ * @returns {number | null} -1 = fehlt; `null` = doppelt oder in einer Schreibweise, die `SCHLUESSEL_ZEILE` nicht als dieses
+ *   Feld liest (ein zweites Feld entstünde)
+ */
+function feldStelle(zeilen, ende, schluessel) {
+  const irgendwie = new RegExp(`^(["']?)${schluessel}\\1[ \\t]*:`);
+  let stelle = -1;
+  for (let i = 1; i < ende; i += 1) {
+    if (!irgendwie.test(zeilen[i] ?? '')) continue;
+    if (stelle >= 0 || SCHLUESSEL_ZEILE.exec(zeilen[i] ?? '')?.[1] !== schluessel) return null;
+    stelle = i;
+  }
+  return stelle;
+}
+
+/**
+ * Die Folgezeilen eines Felds ohne Leer- und Kommentarzeilen, und die letzte Zeile, die zu ihm gehört.
+ * @param {string[]} zeilen
+ * @param {number} start
+ * @param {number} ende
+ */
+function feldFolge(zeilen, start, ende) {
+  /** @type {string[]} */
+  const folge = [];
+  let letzte = start;
+  for (let i = start + 1; i < ende && !SCHLUESSEL_ZEILE.test(zeilen[i] ?? ''); i += 1) {
+    const zeile = zeilen[i] ?? '';
+    if (zeile.trim() === '' || zeile.trim().startsWith('#')) continue;
+    folge.push(zeile);
+    letzte = i;
+  }
+  return { folge, letzte };
+}
+
+/**
+ * Die neue Kopfzeile eines Felds mit einfachem Wert; ein Kommentar dahinter bleibt.
+ * @param {string} zeile die bisherige Zeile
+ * @param {string[]} folge
+ * @param {string} wert
+ * @returns {string | null} `null` = die Schreibweise lässt sich nicht sicher ändern
+ */
+function feldZeile(zeile, folge, wert) {
+  const treffer = SCHLUESSEL_ZEILE.exec(zeile);
+  const text = (treffer?.[2] ?? '').trim();
+  // Eingerückte oder Listen-Zeilen gehören zum Wert.
+  if (folge.some((z) => /^[\s-]/.test(z)) || /^[[{|>&*!]/.test(text)) return null;
+  const teile = wertUndKommentar(text);
+  if (teile === null) return null;
+  if (skalarLesen(teile.wert) === wert) return zeile;
+  const kommentar = teile.wert === '' && teile.kommentar !== '' ? ` ${teile.kommentar}` : teile.kommentar;
+  return `${treffer?.[1] ?? ''}: ${wertSchreiben(wert)}${kommentar}`;
+}
+
+/**
+ * Setzt Felder im Frontmatter und ändert dabei nur deren Zeilen; fehlende kommen vor den schließenden Zaun. Eine Datei ohne
+ * Frontmatter bekommt eines, ihr Text wird dabei wie von `frontmatterLesen` vereinheitlicht.
+ * @param {string} inhalt
+ * @param {Record<string, string>} felder
+ * @returns {string | null} `null` = Frontmatter oder Feld in einer Schreibweise, die sich nicht sicher ändern lässt
+ */
+export function felderSetzen(inhalt, felder) {
+  const datei = zerlegen(inhalt);
+  const { zeilen } = datei;
+  let ende = zaunEnde(zeilen);
+  if (ende === null) return null;
+  if (ende < 0) return frontmatterSchreiben(felder, frontmatterLesen(inhalt).rumpf);
+  for (const [schluessel, wert] of Object.entries(felder)) {
+    const start = feldStelle(zeilen, ende, schluessel);
+    if (start === null) return null;
+    if (start < 0) {
+      datei.einfuegen(ende, [`${schluessel}: ${wertSchreiben(wert)}`], ende - 1);
+      ende += 1;
+      continue;
+    }
+    const neu = feldZeile(zeilen[start] ?? '', feldFolge(zeilen, start, ende).folge, wert);
+    if (neu === null) return null;
+    zeilen[start] = neu;
+  }
+  return datei.fertig();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Feld `tickets`: nur ergänzen. Die vorhandenen Zeilen bleiben stehen, soweit die Schreibweise das zulässt.
 
 /**
@@ -597,9 +741,6 @@ function ticketsErgaenzen(kopf, folge, schluessel) {
   return { kopf: `tickets: ${wertSchreiben([...bestand, ...neu])}${teile.kommentar}`, anhang: [], neu };
 }
 
-/** `tickets` in einer Schreibweise, die `SCHLUESSEL_ZEILE` nicht als dieses Feld liest: ein zweites Feld entstünde. */
-const TICKETS_ANDERS = /^(?:tickets[ \t]+:|"tickets"[ \t]*:|'tickets'[ \t]*:|tickets:(?![ \t]|$))/;
-
 /**
  * Ergänzt fehlende Schlüssel im Frontmatter-Feld `tickets`. Jede andere Zeile bleibt Byte für Byte stehen, auch BOM und der
  * Zeilenumbruch je Zeile; eine neue Zeile bekommt den Umbruch ihrer Nachbarzeile.
@@ -609,53 +750,29 @@ const TICKETS_ANDERS = /^(?:tickets[ \t]+:|"tickets"[ \t]*:|'tickets'[ \t]*:|tic
  *   einer Schreibweise, die sich nicht sicher ergänzen lässt
  */
 export function ticketsEintragen(inhalt, schluessel) {
-  const bom = inhalt.startsWith('\ufeff') ? '\ufeff' : '';
-  // Abwechselnd Zeile und Umbruch.
-  const teile = inhalt.slice(bom.length).split(/(\r\n|\r|\n)/);
-  const zeilen = teile.filter((_, i) => i % 2 === 0);
-  const umbrueche = teile.filter((_, i) => i % 2 === 1);
-  const fertig = () => bom + zeilen.map((z, i) => z + (umbrueche[i] ?? '')).join('');
-  /** @param {number} stelle @param {string[]} neue @param {number} nachbar Zeile, deren Umbruch die neuen bekommen */
-  const einfuegen = (stelle, neue, nachbar) => {
-    const umbruch = umbrueche[nachbar] ?? '\n';
-    zeilen.splice(stelle, 0, ...neue);
-    umbrueche.splice(stelle, 0, ...neue.map(() => umbruch));
-  };
+  const datei = zerlegen(inhalt);
+  const { zeilen } = datei;
   const feld = `tickets: [${schluessel.join(', ')}]`;
 
-  const erste = zeilen[0] ?? '';
-  if (erste !== '---') {
-    // Ein Zaun mit Zusatz: ein eigenes Frontmatter davor wäre das zweite.
-    if (/^---(\s|$)/.test(erste)) return null;
-    einfuegen(0, ['---', feld, '---'], 0);
-    return { inhalt: fertig(), neu: schluessel };
+  const ende = zaunEnde(zeilen);
+  if (ende === null) return null;
+  if (ende < 0) {
+    datei.einfuegen(0, ['---', feld, '---'], 0);
+    return { inhalt: datei.fertig(), neu: schluessel };
   }
-  const ende = zeilen.findIndex((z, i) => i > 0 && /^(---|\.\.\.)\s*$/.test(z));
-  if (ende < 0 || !/^(---|\.\.\.)$/.test(zeilen[ende] ?? '')) return null;
-  let start = -1;
-  for (let i = 1; i < ende; i += 1) {
-    if (TICKETS_ANDERS.test(zeilen[i] ?? '')) return null;
-    if (SCHLUESSEL_ZEILE.exec(zeilen[i] ?? '')?.[1] === 'tickets') start = i;
-  }
+  const start = feldStelle(zeilen, ende, 'tickets');
+  if (start === null) return null;
   if (start < 0) {
-    einfuegen(ende, [feld], ende - 1);
-    return { inhalt: fertig(), neu: schluessel };
+    datei.einfuegen(ende, [feld], ende - 1);
+    return { inhalt: datei.fertig(), neu: schluessel };
   }
-  /** @type {string[]} */
-  const folge = [];
-  let letzte = start;
-  for (let i = start + 1; i < ende && !SCHLUESSEL_ZEILE.test(zeilen[i] ?? ''); i += 1) {
-    const zeile = zeilen[i] ?? '';
-    if (zeile.trim() === '' || zeile.trim().startsWith('#')) continue;
-    folge.push(zeile);
-    letzte = i;
-  }
+  const { folge, letzte } = feldFolge(zeilen, start, ende);
   const aenderung = ticketsErgaenzen(SCHLUESSEL_ZEILE.exec(zeilen[start] ?? '')?.[2] ?? '', folge, schluessel);
   if (aenderung === null) return null;
   if (aenderung.neu.length === 0) return { inhalt, neu: [] };
-  einfuegen(letzte + 1, aenderung.anhang, letzte);
+  datei.einfuegen(letzte + 1, aenderung.anhang, letzte);
   if (aenderung.kopf !== null) zeilen[start] = aenderung.kopf;
-  return { inhalt: fertig(), neu: aenderung.neu };
+  return { inhalt: datei.fertig(), neu: aenderung.neu };
 }
 
 /**
@@ -765,7 +882,8 @@ function rueckmelden(plan, eingabe) {
 const VERLAUF_KOPF = /^## Verlauf[ \t]*$/;
 const ABSCHNITT_KOPF = /^## /;
 /** Zeilen, die im Text eines Menschen nicht am Zeilenanfang stehen dürfen: Überschriften, Trenner, Verlaufseinträge. */
-const HEIKEL = /^\s*(#|---|\.\.\.|- \d{4}-)/;
+// Führende Backslashes zählen mit: so bekommt auch ein selbst geschriebenes `\#` einen zweiten und bleibt beim Lesen stehen.
+const HEIKEL = /^\\*\s*(#|---|\.\.\.|- \d{4}-)/;
 
 /**
  * Text eines Menschen für den Rumpf: heikle Zeilen bekommen einen Backslash, damit sie weder Frontmatter noch Abschnitte
@@ -788,20 +906,38 @@ function rumpfDemaskieren(text) {
 }
 
 /**
+ * Überschrift und Ende (erste Zeile danach) des Abschnitts `## Verlauf`; `start: -1`, wenn er fehlt.
+ * @param {string[]} zeilen
+ */
+function verlaufGrenzen(zeilen) {
+  const start = zeilen.findIndex((z) => VERLAUF_KOPF.test(z));
+  if (start < 0) return { start, ende: start };
+  const ende = zeilen.findIndex((z, i) => i > start && ABSCHNITT_KOPF.test(z));
+  return { start, ende: ende < 0 ? zeilen.length : ende };
+}
+
+/**
  * Teilt den Rumpf in Beschreibung (alles außer dem Verlauf) und Verlauf (Inhalt des Abschnitts, ohne Überschrift).
  * @param {string} rumpf
  */
 function rumpfTeilen(rumpf) {
   const zeilen = rumpf.split('\n');
-  const start = zeilen.findIndex((z) => VERLAUF_KOPF.test(z));
-  if (start < 0) return { beschreibung: rumpf, verlauf: null, start, ende: start };
-  let ende = zeilen.findIndex((z, i) => i > start && ABSCHNITT_KOPF.test(z));
-  if (ende < 0) ende = zeilen.length;
+  const { start, ende } = verlaufGrenzen(zeilen);
+  if (start < 0) return { beschreibung: rumpf, verlauf: null };
   const beschreibung = [...zeilen.slice(0, start), ...zeilen.slice(ende)].join('\n');
-  return { beschreibung, verlauf: zeilen.slice(start + 1, ende).join('\n'), start, ende };
+  return { beschreibung, verlauf: zeilen.slice(start + 1, ende).join('\n') };
 }
 
 /**
+ * Die Beschreibung für die Zeile: der Anfang bleibt.
+ * @param {string} text
+ */
+function anfang(text) {
+  return kuerzen(text.trim(), MAX_TEXT) || null;
+}
+
+/**
+ * Der Verlauf für die Zeile: das Ende bleibt.
  * @param {string} text
  * @returns {string | null}
  */
@@ -843,18 +979,51 @@ function letzteEntscheidung(verlauf) {
 }
 
 /**
- * Hängt einen Eintrag an den Abschnitt `## Verlauf` an (legt ihn am Ende an, wenn er fehlt).
- * @param {string} rumpf
- * @param {string} eintrag
+ * Ob das Frontmatter etwas hat, das nur zeilengenaues Ändern erhält: BOM, anderer Umbruch als `\n`, Leer- oder Kommentarzeile.
+ * @param {string} inhalt
  */
-function verlaufAnhaengen(rumpf, eintrag) {
-  const teil = rumpfTeilen(rumpf);
-  const zeilen = rumpf.split('\n');
-  if (teil.verlauf === null) return `${rumpf.replace(/\n+$/, '')}\n\n## Verlauf\n\n${eintrag}\n`;
-  let letzte = teil.ende - 1;
-  while (letzte > teil.start && (zeilen[letzte] ?? '').trim() === '') letzte -= 1;
-  const davor = letzte === teil.start ? [...zeilen.slice(0, letzte + 1), ''] : zeilen.slice(0, letzte + 1);
-  return [...davor, eintrag, ...zeilen.slice(letzte + 1)].join('\n');
+function vonHand(inhalt) {
+  const datei = zerlegen(inhalt);
+  const ende = zaunEnde(datei.zeilen) ?? -1;
+  if (ende < 0) return false;
+  return (
+    datei.bom !== '' ||
+    datei.umbrueche.slice(0, ende + 1).some((u) => u !== '\n') ||
+    datei.zeilen.slice(1, ende).some((z) => z.trim() === '' || z.trim().startsWith('#'))
+  );
+}
+
+/**
+ * Hängt einen Eintrag an den Abschnitt `## Verlauf` an (legt ihn am Ende an, wenn er fehlt), mit dem Umbruch der Nachbarzeile.
+ * @param {string} inhalt Datei mit Frontmatter
+ * @param {string} eintrag
+ * @param {boolean} schonend von Hand geschriebene Datei: auch die Leerzeilen am Ende bleiben
+ */
+function verlaufAnhaengen(inhalt, eintrag, schonend) {
+  const datei = zerlegen(inhalt);
+  const zaun = zaunEnde(datei.zeilen) ?? 0;
+  const umbruch = datei.umbrueche[zaun] ?? datei.umbrueche[zaun - 1] ?? '\n';
+  const kopf = datei.bom + datei.zeilen.slice(0, zaun + 1).map((z, i) => z + (datei.umbrueche[i] ?? umbruch)).join('');
+  const roh = inhalt.slice(kopf.length);
+  const rumpf = zerlegen(roh, umbruch);
+  const { start, ende } = verlaufGrenzen(rumpf.zeilen);
+  const neue = eintrag.split('\n');
+  if (start < 0) {
+    const nl = rumpf.umbrueche.at(-1) ?? umbruch;
+    let davor = roh.replace(/[\r\n]+$/, '');
+    let abstand = nl + nl;
+    // Schonend kommt nur dazu, was zu einer Leerzeile vor der Überschrift fehlt.
+    if (schonend) {
+      const umbrueche = roh.slice(davor.length).match(/\r\n|\r|\n/g)?.length ?? 0;
+      abstand = nl.repeat(davor === '' ? 1 : Math.max(0, 2 - umbrueche));
+      davor = roh;
+    }
+    return `${kopf}${davor}${abstand}## Verlauf${nl}${nl}${neue.join(nl)}${nl}`;
+  }
+  let letzte = ende - 1;
+  while (letzte > start && (rumpf.zeilen[letzte] ?? '').trim() === '') letzte -= 1;
+  rumpf.einfuegen(letzte + 1, letzte === start ? ['', ...neue] : neue, letzte);
+  return kopf + rumpf.fertig();
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -891,7 +1060,7 @@ function zeileAusDatei(datei, id, zeile, konto) {
     id,
     pfad: datei.pfad,
     titel: ideeTitel(text(daten.title)) || ideeTitel(dateiname(datei.pfad)) || id,
-    beschreibung: kappen(rumpfDemaskieren(mehrzeilig(teil.beschreibung))) ?? (summary === undefined ? null : kappen(mehrzeilig(summary))),
+    beschreibung: anfang(rumpfDemaskieren(mehrzeilig(teil.beschreibung))) ?? (summary === undefined ? null : anfang(mehrzeilig(summary))),
     bereich: bereichAusRepo(text(daten.area)),
     status: statusNachCockpit(text(daten.status)) ?? 'offen',
     verlauf: teil.verlauf === null ? null : kappen(teil.verlauf),
@@ -901,6 +1070,15 @@ function zeileAusDatei(datei, id, zeile, konto) {
     geloescht_am: null,
     geloescht_von: null,
   };
+}
+
+/**
+ * Dieselbe Datei am selben Pfad wie beim letzten Abgleich: was jetzt anders ist, liest nur der Abgleich anders.
+ * @param {IdeeZeile} alt
+ * @param {IdeeZeile} neu
+ */
+function ungeaendert(alt, neu) {
+  return alt.geloescht_am === null && alt.blob_sha !== null && alt.blob_sha === neu.blob_sha && alt.pfad === neu.pfad;
 }
 
 /**
@@ -927,11 +1105,42 @@ function nachricht(titel, betreff, warum) {
 }
 
 /**
+ * Die Nummern der Erfassung, aus der eine Datei entstand (`cockpit_erfassung`, `source`).
+ * @param {Record<string, FrontmatterWert>} daten
+ */
+function erfassungsNummern(daten) {
+  const quelle = /^cockpit:erfassung-(\d+)$/.exec(text(daten.source)?.trim() ?? '')?.[1];
+  return [text(daten.cockpit_erfassung)?.trim(), quelle].filter((nr) => nr !== undefined);
+}
+
+/**
+ * Das Frontmatter einer neuen Datei.
+ * @param {Format} format
+ * @param {{ titel: string, beschreibung: string, bereich: string, id: string, erfassung: string, tag: string }} idee
+ * @returns {Record<string, FrontmatterWert>}
+ */
+function neueFelder(format, { titel, beschreibung, bereich, id, erfassung, tag }) {
+  const summary = kuerzen(einzeilig(beschreibung), 200) || titel;
+  const kopf = { title: titel, type: 'idea', status: 'open' };
+  const zeiten = { created: tag, updated: tag };
+  if (format !== 'wissensbasis') return { ...kopf, area: bereich, summary, ...zeiten, cockpit_id: id, cockpit_erfassung: erfassung };
+  return {
+    ...kopf,
+    area: 'unsortiert',
+    summary,
+    ...(bereich === 'sonstiges' ? {} : { tags: [bereich] }),
+    ...zeiten,
+    source: `cockpit:erfassung-${erfassung}`,
+  };
+}
+
+/**
  * @param {Partial<Eingabe>} eingabe
  * @returns {Plan}
  */
 export function planen(eingabe) {
   const jetzt = eingabe.jetzt ?? new Date().toISOString();
+  const format = eingabe.format ?? 'standard';
   const ideen = eingabe.ideen ?? [];
   const erfassungen = [...(eingabe.erfassungen ?? [])].sort((a, b) => Number(a.id) - Number(b.id));
   /** @type {string[]} */
@@ -989,11 +1198,12 @@ export function planen(eingabe) {
   const unlesbar = new Set(dateien.filter((d) => d.unlesbar === true).map((d) => d.pfad));
   for (const pfad of unlesbar) hinweise.push(`${pfad}: kein gültiges UTF-8, Datei bleibt unangetastet`);
 
-  // 2. Erfassungen: schon im Repo (cockpit_erfassung) → nur quittieren; sonst neue Datei.
+  // 2. Erfassungen: schon im Repo (cockpit_erfassung oder source) → nur quittieren; sonst neue Datei.
   const erfassungImRepo = new Map();
   for (const d of dateien) {
-    const nr = text(frontmatterLesen(d.inhalt).daten.cockpit_erfassung)?.trim();
-    if (nr !== undefined && offeneErfassung.has(nr)) erfassungImRepo.set(nr, d.pfad);
+    for (const nr of erfassungsNummern(frontmatterLesen(d.inhalt).daten)) {
+      if (offeneErfassung.has(nr)) erfassungImRepo.set(nr, d.pfad);
+    }
   }
   const pfadeKlein = new Set([...dateien.map((d) => d.pfad), ...ideen.map((z) => z.pfad)].map((p) => p.toLowerCase()));
   /** @type {Map<string, string>} Ersteller je Pfad aus offenen Erfassungen */
@@ -1014,17 +1224,7 @@ export function planen(eingabe) {
     const titel = ideeTitel(e.werte.titel) || id;
     const beschreibung = mehrzeilig(e.werte.beschreibung).trim().slice(0, MAX_TEXT);
     const inhalt = frontmatterSchreiben(
-      {
-        title: titel,
-        type: 'idea',
-        status: 'open',
-        area: bereichAusErfassung(e.werte.bereich),
-        summary: kuerzen(einzeilig(beschreibung), 200) || titel,
-        created: datum(jetzt),
-        updated: datum(jetzt),
-        cockpit_id: id,
-        cockpit_erfassung: e.id,
-      },
+      neueFelder(format, { titel, beschreibung, bereich: bereichAusErfassung(e.werte.bereich), id, erfassung: e.id, tag: datum(jetzt) }),
       beschreibung === '' ? '' : `\n${rumpfMaskieren(beschreibung)}\n`,
     );
     const neu = { pfad, sha: blobSha(inhalt), inhalt };
@@ -1079,8 +1279,16 @@ export function planen(eingabe) {
     };
 
     if (aktion !== null && unveraendert) {
-      const { daten, rumpf, roh } = frontmatterLesen(d.inhalt);
-      const entschieden = frontmatterSchreiben({ ...daten, status: statusNachRepo(aktion.ziel) ?? 'open', updated: datum(jetzt) }, verlaufAnhaengen(rumpf, aktion.eintraege.join('\n')), roh);
+      // Ohne Handschrift im Frontmatter wie bis 0.4.0: der Text bekommt einheitlich `\n`.
+      const quelle = vonHand(d.inhalt) ? d.inhalt : d.inhalt.replace(/\r\n?/g, '\n');
+      const gesetzt = felderSetzen(quelle, { status: statusNachRepo(aktion.ziel, format) ?? 'open', updated: datum(jetzt) });
+      if (gesetzt === null) {
+        plan.hinweise.push(`${d.pfad}: Entscheidung nicht geschrieben, Schreibweise von Frontmatter, „status“ oder „updated“ nicht eindeutig`);
+        // Die Zeile zieht trotzdem nach; kein Konflikt, denn kein Mensch hat die Datei seither geändert.
+        if (!zeileGleich(alt, ausRepo)) plan.upserts.push({ ...ausRepo, ...(ungeaendert(alt, ausRepo) ? { still: true } : {}) });
+        continue;
+      }
+      const entschieden = verlaufAnhaengen(gesetzt, aktion.eintraege.join('\n'), vonHand(d.inhalt));
       const inhalt = mitTickets(entschieden)?.inhalt ?? entschieden;
       const neu = { pfad: d.pfad, sha: blobSha(inhalt), inhalt };
       const ae = aktion.e;
@@ -1131,9 +1339,9 @@ export function planen(eingabe) {
     }
 
     if (alt === undefined || !zeileGleich(alt, ausRepo)) {
-      // Nachziehen ohne Zutun eines Menschen: aufgelöste Konfliktmarke, oder der Commit steht schon im Repo (seine Antwort
-      // oder das Speichern ging verloren).
-      let still = alt !== undefined && alt.konflikt !== null && unberuehrt(alt, ausRepo, ausRepo.verlauf, e?.wert);
+      // Nachziehen ohne Zutun eines Menschen: dieselbe Datei wird anders gelesen (Update), aufgelöste Konfliktmarke, oder
+      // der Commit steht schon im Repo (seine Antwort oder das Speichern ging verloren).
+      let still = alt !== undefined && (ungeaendert(alt, ausRepo) || (alt.konflikt !== null && unberuehrt(alt, ausRepo, ausRepo.verlauf, e?.wert)));
       if (!still && alt !== undefined && e !== undefined && ausRepo.status === e.wert && letzte?.am === e.am && letzte?.wert === e.wert) {
         const davor = verlaufOhneEintrag(verlauf, e);
         still = davor !== undefined && unberuehrt(alt, ausRepo, davor, e.wert);
@@ -1244,7 +1452,7 @@ function repoDatei(pfad, sha, base64) {
     // `String.fromCodePoint` außerhalb von Unicode: nur diese Datei fällt aus.
     if (!(fehler instanceof RangeError)) throw fehler;
   }
-  // Ein Zeichen je Byte, nur um `cockpit_id` und `cockpit_erfassung` (ASCII) zu erkennen; geschrieben wird daraus nie.
+  // Ein Zeichen je Byte, nur um `cockpit_id`, `cockpit_erfassung` und `source` (ASCII) zu erkennen; geschrieben wird daraus nie.
   return { pfad, sha, inhalt: base64NachBytes(base64).map((b) => String.fromCharCode(b)).join(''), unlesbar: true };
 }
 

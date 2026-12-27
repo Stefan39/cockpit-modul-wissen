@@ -10,6 +10,7 @@ import {
   bereichAusRepo,
   blobSha,
   ereignisTitel,
+  felderSetzen,
   forgejoAnfrage,
   frontmatterLesen,
   frontmatterSchreiben,
@@ -992,6 +993,196 @@ describe('Dateien, die kein gültiges UTF-8 sind', () => {
 });
 
 /** Eine längst gelöschte Zeile: `wissen.idee` ist nicht leer, also kein erster Lauf (der meldet keine Repo-Dateien). */
+/** Die Datei nach einem Lauf, in dem `wert` für die unveränderte Datei `inhalt` gilt. */
+function nachEntscheidung(inhalt: string, wert: string, teil: Partial<Eingabe> = {}, begruendung: string | null = null): Plan {
+  const repo = datei('ideen/suche.md', inhalt);
+  const synchron = zeile('suche', 'ideen/suche.md', { blob_sha: repo.sha });
+  return planen(eingabe({ repoDateien: [repo], ideen: [synchron], entscheidungen: [entscheidung('suche', wert, begruendung)], ...teil }));
+}
+
+const KOPFZEILE = '- 2026-12-16T09:30:00.000Z · Entscheidung: verworfen · Erika Beispiel';
+
+describe('Dateien zeilengenau ändern (COPI-281)', () => {
+  const schwierig = '\uFEFF---\r\n# von Hand\r\ntitle:   Suche\r\n\r\nstatus: open # bleibt\r\nupdated: 2026-11-02\r\ntags:\r\n  - a\r\n---\r\n\r\nText.\r\n\r\n## Verlauf\r\n\r\n- Notiz\r\n\r\n## Danach\r\nx\r\n';
+
+  it('BOM, CRLF, Kommentar und Leerzeile: nur status, updated und der Verlauf ändern sich', () => {
+    const plan = nachEntscheidung(schwierig, 'verworfen', {}, 'Zu teuer.\nSpäter.');
+    expect(plan.hinweise).toEqual([]);
+    expect(plan.commits[0]?.inhalt).toBe(
+      schwierig
+        .replace('status: open # bleibt', 'status: rejected # bleibt')
+        .replace('updated: 2026-11-02', 'updated: 2026-12-16')
+        .replace('- Notiz\r\n', `- Notiz\r\n${KOPFZEILE}\r\n  > Zu teuer.\r\n  > Später.\r\n`),
+    );
+  });
+
+  it('ohne Abschnitt ## Verlauf: angehängt mit CRLF, Leerzeilen am Ende bleiben', () => {
+    const kopf = '---\r\n\r\nstatus: open\r\nupdated: 2026-12-16\r\n---\r\n';
+    const plan = nachEntscheidung(`${kopf}Text.\r\n\r\n\r\n`, 'verworfen');
+    expect(plan.commits[0]?.inhalt).toBe(`${kopf.replace('open', 'rejected')}Text.\r\n\r\n\r\n## Verlauf\r\n\r\n${KOPFZEILE}\r\n`);
+  });
+
+  it('letzter Verlaufseintrag ohne Zeilenende: der Umbruch der Nachbarzeile', () => {
+    const plan = nachEntscheidung('---\r\nstatus: open\r\n---\r\n## Verlauf\r\n- a', 'verworfen');
+    expect(plan.commits[0]?.inhalt).toBe(`---\r\nstatus: rejected\r\nupdated: 2026-12-16\r\n---\r\n## Verlauf\r\n- a\r\n${KOPFZEILE}`);
+  });
+
+  it('nach dem Schreiben ist auch die CRLF-Datei übernommen: der zweite Lauf tut nichts', () => {
+    const repo = datei('ideen/suche.md', schwierig);
+    const start = eingabe({
+      repoDateien: [repo],
+      ideen: [zeile('suche', 'ideen/suche.md', { blob_sha: repo.sha })],
+      entscheidungen: [entscheidung('suche', 'verworfen', 'Zu teuer.')],
+    });
+    nichtsZuTun(zweimal(start).zweiter);
+  });
+
+  it.each([
+    ['doppeltes Feld status', 'status: open\nstatus: open'],
+    ['status in Anführungszeichen', '"status": open'],
+    ['beides', 'status: open\n"status": open'],
+    ['Leerzeichen vor dem Doppelpunkt', 'status : open'],
+    ['Wert über mehrere Zeilen', 'status: >-\n  open'],
+    ['offenes Anführungszeichen', 'status: "open'],
+    ['doppeltes Feld updated', 'status: open\nupdated: 2026-01-01\nupdated: 2026-01-01'],
+  ])('%s: kein Commit, ein Hinweis, keine Meldung', (_name, felder) => {
+    const plan = nachEntscheidung(`---\ntitle: Suche\n${felder}\n---\nText.\n`, 'verworfen');
+    expect(plan.commits).toEqual([]);
+    expect(plan.ereignisse).toEqual([]);
+    expect(plan.konflikte).toEqual([]);
+    expect(plan.hinweise).toEqual([expect.stringContaining('ideen/suche.md')]);
+  });
+
+  it('felderSetzen: fehlende Felder vor den schließenden Zaun, unklarer Zaun null', () => {
+    expect(felderSetzen('---\ntitle: A\n---\nText', { status: 'planned', updated: '2026-12-16' })).toBe('---\ntitle: A\nstatus: planned\nupdated: 2026-12-16\n---\nText');
+    expect(felderSetzen('---\r\n---\r\n', { status: 'planned' })).toBe('---\r\nstatus: planned\r\n---\r\n');
+    expect(felderSetzen('---\ntitle: A\n', { status: 'planned' })).toBeNull();
+    expect(felderSetzen('--- \ntitle: A\n---\n', { status: 'planned' })).toBeNull();
+    expect(felderSetzen("---\nstatus: 'planned'   # x\n---\n", { status: 'planned' })).toBe("---\nstatus: 'planned'   # x\n---\n");
+    expect(felderSetzen('---\nstatus: # x\n---\n', { status: 'planned' })).toBe('---\nstatus: planned # x\n---\n');
+  });
+
+  it('ohne Frontmatter wie 0.4.0', () => {
+    expect(nachEntscheidung('Nur Text\n', 'verworfen').commits[0]?.inhalt).toBe(
+      `---\nstatus: rejected\nupdated: 2026-12-16\n---\nNur Text\n\n## Verlauf\n\n${KOPFZEILE}\n`,
+    );
+  });
+
+  it('CRLF nur im Text, nicht im Frontmatter: wie 0.4.0', () => {
+    expect(nachEntscheidung('---\nstatus: open\nupdated: 2026-12-16\n---\na\r\nb\n', 'verworfen').commits[0]?.inhalt).toBe(
+      `---\nstatus: rejected\nupdated: 2026-12-16\n---\na\nb\n\n## Verlauf\n\n${KOPFZEILE}\n`,
+    );
+  });
+
+  it('standard schreibt wie 0.4.0', () => {
+    const vorher = '---\ntitle: Suche\nstatus:  open\nsummary: "a: b"\n---\n\nText.\n\n\n';
+    expect(nachEntscheidung(vorher, 'verworfen', { format: 'standard' }).commits[0]?.inhalt).toBe(
+      `---\ntitle: Suche\nstatus: rejected\nsummary: "a: b"\nupdated: 2026-12-16\n---\n\nText.\n\n## Verlauf\n\n${KOPFZEILE}\n`,
+    );
+    expect(nachEntscheidung('---\nstatus: open\n---', 'verworfen').commits[0]?.inhalt).toBe(
+      `---\nstatus: rejected\nupdated: 2026-12-16\n---\n\n\n## Verlauf\n\n${KOPFZEILE}\n`,
+    );
+    const neu = planen(eingabe({ erfassungen: [erfassung('17', { titel: 'Neu', beschreibung: '# Titel', bereich: 'Produkt' })] })).commits[0]?.inhalt;
+    expect(neu).toBe(
+      '---\ntitle: Neu\ntype: idea\nstatus: open\narea: produkt\nsummary: "# Titel"\ncreated: 2026-12-16\nupdated: 2026-12-16\ncockpit_id: neu\ncockpit_erfassung: 17\n---\n\n\\# Titel\n'.replace(
+        'cockpit_erfassung: 17',
+        'cockpit_erfassung: "17"',
+      ),
+    );
+  });
+});
+
+describe('Format wissensbasis (COPI-281)', () => {
+  const format = 'wissensbasis';
+  const neue = erfassung('17', { titel: 'Neu', beschreibung: 'Worum.', bereich: 'Produkt' });
+
+  it.each([
+    ['verworfen', 'dropped'],
+    ['nicht_ausgereift', 'draft'],
+    ['geplant', 'planned'],
+  ])('Entscheidung %s wird status: %s', (wert, repo) => {
+    const plan = nachEntscheidung('---\nstatus: open\n---\nText.\n', wert, { format });
+    expect(frontmatterLesen(plan.commits[0]?.inhalt ?? '').daten.status).toBe(repo);
+  });
+
+  it('Erfassung: genau die Felder der Wissensbasis, Bereich als Tag', () => {
+    const inhalt = planen(eingabe({ erfassungen: [neue], format })).commits[0]?.inhalt ?? '';
+    expect(inhalt).toBe(
+      '---\ntitle: Neu\ntype: idea\nstatus: open\narea: unsortiert\nsummary: Worum.\ntags: [produkt]\ncreated: 2026-12-16\nupdated: 2026-12-16\nsource: "cockpit:erfassung-17"\n---\n\nWorum.\n',
+    );
+  });
+
+  it('Bereich Sonstiges ergibt kein Feld tags', () => {
+    const inhalt = planen(eingabe({ erfassungen: [erfassung('18', { titel: 'Neu', bereich: 'Sonstiges' })], format })).commits[0]?.inhalt ?? '';
+    expect(Object.keys(frontmatterLesen(inhalt).daten)).toEqual(['title', 'type', 'status', 'area', 'summary', 'created', 'updated', 'source']);
+  });
+
+  it.each(['standard', 'wissensbasis'] as const)('%s erkennt eine Datei mit source oder cockpit_erfassung als schon geschrieben', (f) => {
+    for (const feld of ['source: "cockpit:erfassung-17"', 'cockpit_erfassung: "17"']) {
+      const plan = planen(eingabe({ repoDateien: [datei('ideen/neu.md', `---\ntitle: Neu\nstatus: open\n${feld}\n---\nWorum.\n`)], erfassungen: [neue], format: f }));
+      expect(plan.commits).toEqual([]);
+      expect(plan.quittungen).toEqual([{ idee: 'neu', erfassung: '17', vorgang_id: 'neu' }]);
+      expect(plan.ereignisse.map((e) => e.rumpf.schluessel)).toEqual(['wissen.idee-neu']);
+    }
+  });
+
+  it('ist idempotent', () => {
+    nichtsZuTun(zweimal(eingabe({ erfassungen: [neue], format })).zweiter);
+  });
+});
+
+describe.each(['standard', 'wissensbasis'] as const)('Lesen im Format %s (COPI-281)', (format) => {
+  const gelesen = (inhalt: string): IdeeZeile | undefined => planen(eingabe({ repoDateien: [datei('ideen/a.md', inhalt)], format })).upserts[0];
+
+  it.each([
+    ['dropped', 'verworfen'],
+    ['draft', 'nicht_ausgereift'],
+    ['active', 'geplant'],
+    ['superseded', 'erledigt'],
+    ['archived', 'erledigt'],
+    ['immature', 'nicht_ausgereift'],
+    ['rejected', 'verworfen'],
+  ])('%s → %s', (repo, cockpit) => {
+    expect(gelesen(ideeText({ status: repo }))?.status).toBe(cockpit);
+  });
+
+  it('lange Beschreibung behält den Anfang, der Verlauf das Ende; kein halbes Surrogat-Paar', () => {
+    const zeileAusRepo = gelesen(ideeText({ status: 'open' }, `Anfang ${'x'.repeat(16000)}\n\n## Verlauf\n\n${'- n\n'.repeat(4000)}- Ende\n`));
+    expect(zeileAusRepo?.beschreibung).toHaveLength(10000);
+    expect(zeileAusRepo?.beschreibung?.startsWith('Anfang x')).toBe(true);
+    expect(zeileAusRepo?.beschreibung?.endsWith('x…')).toBe(true);
+    expect(zeileAusRepo?.verlauf?.startsWith('…')).toBe(true);
+    expect(zeileAusRepo?.verlauf?.endsWith('- Ende')).toBe(true);
+    const emoji = gelesen(ideeText({}, '😀'.repeat(12000)))?.beschreibung ?? '';
+    expect([...emoji]).toHaveLength(10000);
+    expect(emoji).not.toMatch(/\p{Surrogate}/u);
+  });
+
+  it('erfasster Text mit Backslash kommt unverändert aus der Datei zurück', () => {
+    const text = '\\# Titel\n# Titel\n\\\\--- x\n  \\# eingerückt\n\\normal';
+    const plan = planen(eingabe({ erfassungen: [erfassung('19', { titel: 'T', beschreibung: text })], format }));
+    expect(gelesen(plan.commits[0]?.inhalt ?? '')?.beschreibung).toBe(text);
+  });
+
+  it('nach dem Update anders gelesene Zeilen: nur still nachgezogen, keine Meldung', () => {
+    const lang = datei('ideen/a.md', ideeText({ title: 'A', status: 'open' }, 'x'.repeat(16000)));
+    const aktiv = datei('ideen/b.md', ideeText({ title: 'B', status: 'active' }));
+    const plan = planen(
+      eingabe({
+        repoDateien: [lang, aktiv],
+        ideen: [
+          zeile('a', 'ideen/a.md', { titel: 'A', blob_sha: lang.sha, beschreibung: `…${'x'.repeat(9999)}` }),
+          zeile('b', 'ideen/b.md', { titel: 'B', blob_sha: aktiv.sha, beschreibung: 'Worum es geht.' }),
+        ],
+        format,
+      }),
+    );
+    expect(plan.upserts.map((u) => [u.id, u.status, u.still])).toEqual([['a', 'offen', true], ['b', 'geplant', true]]);
+    expect(plan.ereignisse).toEqual([]);
+    expect(plan.commits).toEqual([]);
+  });
+});
+
 const ALT_GELOESCHT = zeile('laengst-weg', 'ideen/laengst-weg.md', { geloescht: true });
 
 function zeile(id: string, pfad: string, extra: Partial<IdeeZeile> & { geloescht?: boolean } = {}): IdeeZeile {

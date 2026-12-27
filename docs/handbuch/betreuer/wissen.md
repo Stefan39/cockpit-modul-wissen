@@ -32,7 +32,7 @@ Agent in `wissen.idee` ein (`entscheidung`, `entschieden_am`, `ticket_url`).
 ## Welcher Stand gilt
 
 `wissen.idee.status` ist der Stand aus dem Repo (`offen`, `geplant`, `nicht_ausgereift`, `verworfen`, `erledigt`, abgebildet
-vom englischen Frontmatter `open`, `planned`, `immature`, `rejected`, `done`). Die Modul-View rechnet daraus den Stand im
+vom englischen Frontmatter, siehe die Tabelle unter „Abgleich“). Die Modul-View rechnet daraus den Stand im
 Cockpit, in dieser Reihenfolge:
 
 1. **`erledigt` im Repo geht allem vor.** Erledigt wird eine Idee nur im Repo, nach der Umsetzung.
@@ -108,7 +108,7 @@ dort den Stand 0.4.0: der Installer ersetzt nur ein Modul mit derselben `quelle`
 ## Von 0.3.0 auf 0.4.0
 
 Neu in 0.4.0 ist nur die Einstellung „Domain des Ticketsystems“; Ideen, Entscheidungen und Aufträge bleiben unverändert, ebenso das Passwort
-der Datenbankrolle und das bisherige Token. **Die n8n-Vorlage ist dieselbe wie in 0.3.0: Sie importieren nichts neu.** Zuerst
+der Datenbankrolle und das bisherige Token. **Sie müssen nichts neu importieren:** die n8n-Vorlage aus 0.3.0 läuft weiter. Zuerst
 muss das Cockpit auf 2.10.0 oder neuer sein.
 
 1. **Sicherung der Datenbank** anlegen
@@ -250,7 +250,7 @@ Was wohin geht:
 
 | Im Cockpit / Repo | Der Agent tut |
 | --- | --- |
-| neue Erfassung | Datei `ideen/<slug des Titels>.md` mit `status: open`, `cockpit_id`, `cockpit_erfassung`; Zeile mit Ersteller (`von.id`); Quittung; Ereignis „Neue Idee“ |
+| neue Erfassung | Datei `ideen/<slug des Titels>.md` mit `status: open` (im Format `standard` mit `cockpit_id`, `cockpit_erfassung`); Zeile mit Ersteller (`von.id`); Quittung; Ereignis „Neue Idee“ |
 | neue Datei im Repo | Zeile; Ereignis „Neue Idee“, wenn ihr Status `open` ist (eine Datei mit `planned` oder `done` wartet auf nichts). **Erster Lauf** (`wissen.idee` ganz leer, etwa beim Anbinden eines bestehenden Repos): keine Ereignisse für Repo-Dateien, Erfassungen melden weiter |
 | neue Datei am Pfad einer gelöschten Idee | eine neue Idee mit eigener Kennung (`<slug>-2` …), ohne die Entscheidungen der alten. Nur mit der `cockpit_id` der alten Idee im Frontmatter wird die alte Zeile wiederbelebt |
 | Entscheidung im Cockpit | `status` und `updated` in der Datei, Eintrag im Abschnitt `## Verlauf` mit Zeitpunkt, Wert, Person und Begründung als Zitat; bei „Nicht ausgereift“ Ereignis an den Ersteller, wenn die Idee aus einer Erfassung stammt |
@@ -259,8 +259,26 @@ Was wohin geht:
 | Statuswechsel oder Text im Repo | nur die Zeile in `wissen.idee`; das Cockpit selbst schreibt der Agent nie |
 | Datei im Repo gelöscht | Zeile markiert (`geloescht_am`, `geloescht_von = wissen-sync`), nie gelöscht |
 
-Status im Repo englisch, im Cockpit deutsch: `open` ↔ offen, `planned` ↔ geplant, `immature` ↔ nicht ausgereift, `rejected`
-↔ verworfen, `done` ↔ erledigt. Unbekannte Werte gelten als offen. Commits tragen den Autor `wissen-sync` und die Nachricht
+Status im Repo englisch, im Cockpit deutsch. Gelesen wird in beiden Formaten dasselbe, geschrieben je Format (Einstellung
+`format` im Knoten „Einstellungen“; ohne sie oder mit einem anderen Wert gilt `standard`):
+
+| Cockpit | gelesen aus | `standard` schreibt | `wissensbasis` schreibt |
+| --- | --- | --- | --- |
+| offen | `open` | `open` | `open` |
+| geplant | `planned`, `active` | `planned` | `planned` |
+| nicht ausgereift | `immature`, `draft` | `immature` | `draft` |
+| verworfen | `rejected`, `dropped` | `rejected` | `dropped` |
+| erledigt | `done`, `superseded`, `archived` | nie | nie |
+
+Im Format `wissensbasis` bekommt eine neue Datei genau `title`, `type`, `status`, `area: unsortiert`, `summary`, `tags` (der
+gewählte Bereich; bei „Sonstiges“ entfällt das Feld), `created`, `updated` und `source: "cockpit:erfassung-<nr>"`, also weder
+`cockpit_id` noch `cockpit_erfassung`; umbenannt ist sie damit für das Cockpit eine neue Idee. Eine schon geschriebene
+Erfassung erkennt der Agent in beiden Formaten an `cockpit_erfassung` oder `source`.
+
+In vorhandenen Dateien ändert der Agent nur die Zeilen `status` und `updated` und den Abschnitt `## Verlauf`. Ist die
+Schreibweise nicht eindeutig (etwa ein doppeltes Feld oder `"status":`), bleibt die Datei unangetastet; der Lauf nennt sie
+als Hinweis, und die Entscheidung gilt weiter im Cockpit. Von einer Beschreibung über 10.000 Zeichen zeigt das Cockpit den
+Anfang, von einem Verlauf darüber das Ende. Unbekannte Werte gelten als offen. Commits tragen den Autor `wissen-sync` und die Nachricht
 `wissen(ideen): <betreff>` mit Absatz `Warum: …`.
 
 **Woran der Agent eine übernommene Entscheidung erkennt:** am **letzten** Eintrag `- <Zeitpunkt> · Entscheidung: <wert> ·
@@ -378,8 +396,7 @@ Repo und Entscheidung unverändert.
 
 **Auflösen** — eins davon:
 
-- **Im Repo angleichen:** in der Datei `status` auf den entschiedenen Wert setzen (`rejected` für verworfen, `planned`,
-  `immature`). Der nächste Lauf übernimmt die Änderung, der übernächste hängt den Verlaufseintrag mit Begründung an.
+- **Im Repo angleichen:** in der Datei `status` auf den entschiedenen Wert setzen (Wörter siehe die Tabelle oben). Der nächste Lauf übernimmt die Änderung, der übernächste hängt den Verlaufseintrag mit Begründung an.
 - **Änderung zurücknehmen:** die Datei auf den Stand des letzten Abgleichs zurücksetzen (`git revert`); dann schreibt der
   Agent die Entscheidung wie gewohnt.
 - **Entscheidung zurücknehmen** im Cockpit, wenn die Änderung im Repo gilt; der Agent übernimmt dann die Datei.

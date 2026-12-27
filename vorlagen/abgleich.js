@@ -19,8 +19,14 @@
  * - **Kennung** einer Datei (`wissen.idee.id`, Frontmatter `cockpit_id`): zuerst die Zeile mit demselben Pfad, sonst eine
  *   gültige und freie `cockpit_id` (Umbenennen behält so die Idee), sonst aus dem Dateinamen (`slug`), eindeutig mit `-2`, `-3`.
  *   Eine Datei ohne `cockpit_id`, die umbenannt wird, ist für das Cockpit eine neue Idee.
+ * - **Format** (`format`, COPI-281): `standard` (Vorgabe) oder `wissensbasis`. Es bestimmt nur, was geschrieben wird: die
+ *   Statuswörter und die Felder einer neuen Datei. `wissensbasis` kennt weder `cockpit_id` noch `cockpit_erfassung`; die
+ *   Erfassung steht in `source: "cockpit:erfassung-<nr>"`, der Bereich als Tag neben `area: unsortiert`. Gelesen wird in
+ *   beiden Formaten gleich.
+ * - **Schonend ändern** (`felderSetzen`): In vorhandenen Dateien ändern sich nur die Zeilen der genannten Felder und der
+ *   Verlauf. Ist die Schreibweise nicht eindeutig, bleibt die Datei unangetastet, mit Hinweis.
  * - **Erfassung** → Datei `ideen/<slug des Titels>.md` mit `status: open`, Quittung mit der Kennung, Ereignis `idee-neu`.
- *   `cockpit_erfassung` im Frontmatter erkennt eine schon geschriebene Erfassung wieder: kein zweiter Commit, nur die
+ *   `cockpit_erfassung` oder `source` im Frontmatter erkennt eine schon geschriebene Erfassung wieder: kein zweiter Commit, nur die
  *   Quittung, und das Ereignis, falls die Zeile noch fehlt (Speichern scheiterte, also wurde nie gemeldet).
  * - **Entscheidung** (geltend, Wert einer Option): übernommen ist sie, wenn der **letzte** Entscheidungseintrag im
  *   Abschnitt `## Verlauf` (ungekürzt) `- <am> · Entscheidung: <wert>` genau sie nennt. Ist der letzte Eintrag jünger als die
@@ -37,6 +43,17 @@
  *   (sonst erst übernehmen, im nächsten Lauf eintragen) und nie neben einem Konflikt (E9).
  * - **Kein gültiges UTF-8** (`unlesbar`): die Datei ließe sich nicht verlustfrei zurückschreiben. Nichts wird geschrieben,
  *   weder Repo noch Zeile, keine Quittung, kein Ereignis; Hinweis. Die Zeile gilt nicht als verschwunden.
+ * - **Schreibweg** (`schreibweg`, COPI-281): `direkt` (Vorgabe) schreibt auf den Hauptzweig, alles Obige gilt so. Mit `branch`
+ *   stehen die Commits im Plan, was daraus folgt (Zeile, Quittung, Ereignis) aber nicht: das entsteht im Lauf, der die Datei
+ *   auf dem Hauptzweig sieht. `gesperrt` (Schreiben aus, oder der Branch steht noch) plant auch keine Commits. Rückmeldungen,
+ *   Änderungen aus dem Repo und Konflikte laufen in jedem Weg gleich. Trägt die Datei gegenüber der Zeile nur, was der Agent
+ *   selbst geschrieben hat, und gilt inzwischen etwas anderes, ist das kein Konflikt: erst nachziehen, im nächsten Lauf schreiben.
+ * - **Tickets aus der Datei** (`tickets`, COPI-281): die Schlüssel aus dem Frontmatter stehen als Text in der Zeile. Sie sind
+ *   keine Überarbeitung der Idee: ändert sich sonst nichts Sichtbares, bleibt `aktualisiert_am` (`still`), und eine wartende
+ *   Entscheidung ist kein Konflikt: dieser Lauf zieht nach, der nächste schreibt sie.
+ * - **Meldungen** (COPI-281): jedes Ereignis trägt einen `schluessel`, an dem die Datenbank dieselbe Meldung wiedererkennt
+ *   (`wissen.meldung`). Gespeichert wird sie in einer Anweisung mit der Idee, gesendet danach, bis das Cockpit sie annimmt.
+ *   `speichern-haengt` (`branchHaengt`) gehört zu keiner Idee: der Branch steht seit über 30 Minuten.
  * - **Datei verschwunden** → Zeile markiert (`geloescht_am`, `geloescht_von`), nie gelöscht.
  */
 
@@ -45,7 +62,7 @@
  * @typedef {{
  *   id: string, pfad: string, titel: string, beschreibung: string | null, bereich: string | null, status: string,
  *   verlauf: string | null, erstellt_von_konto: string | null, blob_sha: string | null, konflikt: string | null,
- *   geloescht_am: string | null, geloescht_von: string | null,
+ *   geloescht_am: string | null, geloescht_von: string | null, tickets?: string | null,
  *   entscheidung?: string | null, entschieden_am?: string | null, ticket_url?: string | null, still?: boolean
  * }} IdeeZeile
  * @typedef {{ id: string, entscheidung: string | null, entschieden_am: string | null, ticket_url: string | null }} Rueckmeldung
@@ -54,16 +71,19 @@
  * @typedef {{ id: string, vorgang_id: string, faehigkeit: string, schluessel: string, url: string, erledigt_am: string }} Auftrag
  * @typedef {{
  *   repoDateien: RepoDatei[], ideen: IdeeZeile[], erfassungen: Erfassung[], entscheidungen: Entscheidung[],
- *   auftraege?: Auftrag[], jetzt: string
+ *   auftraege?: Auftrag[], jetzt: string, format?: Format, schreibweg?: Schreibweg
  * }} Eingabe
  * @typedef {{ idee: string, pfad: string, inhalt: string, sha: string | null, neuer_sha: string, nachricht: string }} Commit
  * @typedef {{ idee: string, erfassung: string, vorgang_id: string }} Quittung
- * @typedef {{ schluessel: string, betrifft?: string, daten: { titel: string, idee: string } }} EreignisRumpf
- * @typedef {{ idee: string, rumpf: EreignisRumpf }} Ereignis
+ * @typedef {{ schluessel: string, betrifft?: string, daten: { titel: string, idee?: string } }} EreignisRumpf
+ * @typedef {{ schluessel: string, rumpf: EreignisRumpf }} Meldung `schluessel` erkennt dieselbe Meldung wieder, der im Rumpf nennt die Ereignisart
+ * @typedef {Meldung & { idee: string }} Ereignis
  * @typedef {{ idee: string, pfad: string, grund: string }} Konflikt
  * @typedef {{ upserts: IdeeZeile[], commits: Commit[], quittungen: Quittung[], ereignisse: Ereignis[], konflikte: Konflikt[], rueckmeldungen: Rueckmeldung[], hinweise: string[] }} Plan
- * @typedef {{ idee: string, commit: Commit | null, upsert: IdeeZeile | null, quittung: Quittung | null, ereignisse: EreignisRumpf[], rueckmeldung: Rueckmeldung | null }} Schritt
+ * @typedef {{ idee: string, commit: Commit | null, upsert: IdeeZeile | null, quittung: Quittung | null, meldungen: Meldung[], rueckmeldung: Rueckmeldung | null }} Schritt
  * @typedef {string | string[]} FrontmatterWert
+ * @typedef {'standard' | 'wissensbasis'} Format
+ * @typedef {'direkt' | 'branch' | 'gesperrt'} Schreibweg
  */
 
 export const MODUL = 'wissen';
@@ -78,16 +98,31 @@ const MAX_TEXT = 10000;
 const MAX_PFAD = 300;
 /** Höchstzahl der Entscheidungen, die `GET /intern/vorgaenge/entscheidungen` liefert. */
 const MAX_ENTSCHEIDUNGEN = 500;
-/** Form eines Jira-Schlüssels. Nur was so aussieht, kommt in eine Datei. */
+/** Höchstlänge von `wissen.idee.tickets` (CHECK-Regel `idee_tickets_laenge`). */
+const MAX_TICKETS = 500;
+/** So lange darf der Branch auf seine Übernahme warten. */
+const BRANCH_FRIST_MS = 30 * 60_000;
+/** Form eines Jira-Schlüssels. Nur was so aussieht, kommt in eine Datei oder in die Zeile. */
 const TICKET_SCHLUESSEL = /^[A-Z][A-Z0-9_]{1,19}-[1-9][0-9]{0,9}$/;
 
-/** Repo-Status (englisch, wie in `~/Wissen`) → Wert im Cockpit. */
+/** Repo-Status (englisch) → Wert im Cockpit, beim Lesen für beide Formate. */
 const STATUS_NACH_COCKPIT = /** @type {Record<string, string>} */ ({
   open: 'offen',
   planned: 'geplant',
   immature: 'nicht_ausgereift',
   rejected: 'verworfen',
   done: 'erledigt',
+  dropped: 'verworfen',
+  draft: 'nicht_ausgereift',
+  active: 'geplant',
+  superseded: 'erledigt',
+  archived: 'erledigt',
+});
+
+/** Wert im Cockpit → Repo-Status, beim Schreiben je Format. */
+const STATUS_NACH_REPO = /** @type {Record<Format, Record<string, string>>} */ ({
+  standard: { offen: 'open', geplant: 'planned', nicht_ausgereift: 'immature', verworfen: 'rejected', erledigt: 'done' },
+  wissensbasis: { offen: 'open', geplant: 'planned', nicht_ausgereift: 'draft', verworfen: 'dropped', erledigt: 'done' },
 });
 
 /** Werte, die eine Entscheidung im Cockpit haben kann (die Optionen im Manifest). */
@@ -111,13 +146,12 @@ export function statusNachCockpit(repoStatus) {
 
 /**
  * @param {unknown} wert
+ * @param {Format} [format]
  * @returns {string | null} der Repo-Status, `null` für Unbekanntes
  */
-export function statusNachRepo(wert) {
-  for (const [repo, cockpit] of Object.entries(STATUS_NACH_COCKPIT)) {
-    if (cockpit === wert) return repo;
-  }
-  return null;
+export function statusNachRepo(wert, format = 'standard') {
+  const tabelle = STATUS_NACH_REPO[format];
+  return typeof wert === 'string' && Object.hasOwn(tabelle, wert) ? (tabelle[wert] ?? null) : null;
 }
 
 /**
@@ -224,6 +258,24 @@ function eindeutig(basis, belegt) {
 /** @param {string} jetzt */
 function datum(jetzt) {
   return jetzt.slice(0, 10);
+}
+
+/**
+ * Das neue `updated` einer Datei: heute (UTC), aber nie früher als ihr `created` oder ihr bisheriges `updated`. Jemand östlich
+ * von UTC trägt nachts schon den nächsten Tag ein. Was kein Kalendertag `JJJJ-MM-TT` ist, zählt nicht.
+ * @param {string} inhalt
+ * @param {string} jetzt
+ */
+function aktualisiertAm(inhalt, jetzt) {
+  const { created, updated } = frontmatterLesen(inhalt).daten;
+  let tag = datum(jetzt);
+  for (const wert of [created, updated]) {
+    if (typeof wert !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(wert) || wert <= tag) continue;
+    const zeit = new Date(`${wert}T00:00:00Z`);
+    // `2027-02-30` rechnet JavaScript in den März um.
+    if (!Number.isNaN(zeit.getTime()) && datum(zeit.toISOString()) === wert) tag = wert;
+  }
+  return tag;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -346,7 +398,9 @@ const SCHLUESSEL_ZEILE = /^([A-Za-z_][A-Za-z0-9_-]*):(?:[ \t]+(.*))?$/;
 
 /** @param {string} roh */
 function skalarLesen(roh) {
-  const text = roh.trim();
+  let text = roh.trim();
+  // Hinter einem Anführungszeichen erst den Kommentar abtrennen; zerfällt es nicht eindeutig, bleibt der Text ganz.
+  if (text.startsWith('"') || text.startsWith("'")) text = wertUndKommentar(text)?.wert ?? text;
   if (text.startsWith('"')) {
     try {
       return String(JSON.parse(text));
@@ -445,12 +499,14 @@ export function frontmatterLesen(text) {
 }
 
 const SPEZIAL = /^(true|false|yes|no|on|off|null|~|y|n)$/i;
+// Was YAML (1.1 oder 1.2) als Zahl läse: hexadezimal, oktal, binär, mit Unterstrich oder Exponent.
+const ZAHL = /^(0x[\da-f_]+|0o[0-7_]+|0b[01_]+|\d[\d_]*(\.[\d_]*)?(e[+-]?\d+)?)$/i;
 
 /** @param {string} wert */
 function skalarSchreiben(wert) {
   if (/^\d{4}-\d{2}-\d{2}$/.test(wert)) return wert;
   const schlicht =
-    /^[\p{L}\p{N}_][\p{L}\p{N} ._/()+-]*$/u.test(wert) && !/\s$/.test(wert) && !SPEZIAL.test(wert) && !/^[0-9.+-]+$/.test(wert);
+    /^[\p{L}\p{N}_][\p{L}\p{N} ._/()+-]*$/u.test(wert) && !/\s$/.test(wert) && !SPEZIAL.test(wert) && !ZAHL.test(wert) && !/^[0-9.+-]+$/.test(wert);
   if (schlicht) return wert;
   return JSON.stringify(wert).replace(/[\u0085\u2028\u2029]/g, (z) => `\\u${(z.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}`);
 }
@@ -488,6 +544,139 @@ export function frontmatterSchreiben(daten, rumpf, roh = {}) {
     return `${schluessel}: ${wertSchreiben(wert)}`;
   });
   return `---\n${zeilen.join('\n')}\n---\n${rumpf}`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Zeilengenau ändern: jede nicht betroffene Zeile bleibt Byte für Byte stehen, auch BOM und der Zeilenumbruch je Zeile
+
+/**
+ * Zerlegt einen Text in Zeilen und deren Umbrüche. `einfuegen` setzt neue Zeilen vor `stelle`; sie bekommen den Umbruch der
+ * Zeile `nachbar`.
+ * @param {string} inhalt
+ * @param {string} [ersatz] Umbruch, wenn es keinen Nachbarn mit einem gibt
+ */
+function zerlegen(inhalt, ersatz = '\n') {
+  const bom = inhalt.startsWith('\ufeff') ? '\ufeff' : '';
+  // Abwechselnd Zeile und Umbruch.
+  const teile = inhalt.slice(bom.length).split(/(\r\n|\r|\n)/);
+  const zeilen = teile.filter((_, i) => i % 2 === 0);
+  const umbrueche = teile.filter((_, i) => i % 2 === 1);
+  return {
+    bom,
+    zeilen,
+    umbrueche,
+    fertig: () => bom + zeilen.map((z, i) => z + (umbrueche[i] ?? '')).join(''),
+    /** @param {number} stelle @param {string[]} neue @param {number} nachbar */
+    einfuegen(stelle, neue, nachbar) {
+      const umbruch = umbrueche[nachbar] ?? umbrueche[nachbar - 1] ?? ersatz;
+      zeilen.splice(stelle, 0, ...neue);
+      umbrueche.splice(stelle, 0, ...neue.map(() => umbruch));
+    },
+  };
+}
+
+/**
+ * Die Zeile des schließenden Zauns.
+ * @param {string[]} zeilen
+ * @returns {number | null} -1 = kein Frontmatter; `null` = ein Zaun, der sich nicht eindeutig lesen lässt
+ */
+function zaunEnde(zeilen) {
+  const erste = zeilen[0] ?? '';
+  // Ein Zaun mit Zusatz: ein eigenes Frontmatter davor wäre das zweite.
+  if (erste !== '---') return /^---(\s|$)/.test(erste) ? null : -1;
+  const ende = zeilen.findIndex((z, i) => i > 0 && /^(---|\.\.\.)\s*$/.test(z));
+  if (ende < 0 || !/^(---|\.\.\.)$/.test(zeilen[ende] ?? '')) return null;
+  // Ein Kopf als `{…}` oder ganz eingerückt: ein Feld am Zeilenanfang ergäbe ungültiges YAML.
+  const inhalt = zeilen.slice(1, ende).find((z) => z.trim() !== '' && !z.trim().startsWith('#'));
+  return /^[\s{[]/.test(inhalt ?? '') ? null : ende;
+}
+
+/**
+ * Sucht ein Feld im Frontmatter.
+ * @param {string[]} zeilen
+ * @param {number} ende Zeile des schließenden Zauns
+ * @param {string} schluessel
+ * @returns {number | null} -1 = fehlt; `null` = doppelt oder in einer Schreibweise, die `SCHLUESSEL_ZEILE` nicht als dieses
+ *   Feld liest (ein zweites Feld entstünde)
+ */
+function feldStelle(zeilen, ende, schluessel) {
+  const irgendwie = new RegExp(`^(["']?)${schluessel}\\1[ \\t]*:`);
+  let stelle = -1;
+  for (let i = 1; i < ende; i += 1) {
+    if (!irgendwie.test(zeilen[i] ?? '')) continue;
+    if (stelle >= 0 || SCHLUESSEL_ZEILE.exec(zeilen[i] ?? '')?.[1] !== schluessel) return null;
+    stelle = i;
+  }
+  return stelle;
+}
+
+/**
+ * Die Folgezeilen eines Felds ohne Leer- und Kommentarzeilen, und die letzte Zeile, die zu ihm gehört.
+ * @param {string[]} zeilen
+ * @param {number} start
+ * @param {number} ende
+ */
+function feldFolge(zeilen, start, ende) {
+  /** @type {string[]} */
+  const folge = [];
+  let letzte = start;
+  for (let i = start + 1; i < ende && !SCHLUESSEL_ZEILE.test(zeilen[i] ?? ''); i += 1) {
+    const zeile = zeilen[i] ?? '';
+    if (zeile.trim() === '' || zeile.trim().startsWith('#')) continue;
+    folge.push(zeile);
+    letzte = i;
+  }
+  return { folge, letzte };
+}
+
+/**
+ * Die neue Kopfzeile eines Felds mit einfachem Wert; ein Kommentar dahinter bleibt.
+ * @param {string} zeile die bisherige Zeile
+ * @param {string[]} folge
+ * @param {string} wert
+ * @returns {string | null} `null` = die Schreibweise lässt sich nicht sicher ändern
+ */
+function feldZeile(zeile, folge, wert) {
+  const treffer = SCHLUESSEL_ZEILE.exec(zeile);
+  const text = (treffer?.[2] ?? '').trim();
+  // Eingerückte oder Listen-Zeilen gehören zum Wert.
+  if (folge.some((z) => /^[\s-]/.test(z)) || /^[[{|>&*!]/.test(text)) return null;
+  const teile = wertUndKommentar(text);
+  if (teile === null) return null;
+  if (skalarLesen(teile.wert) === wert) return zeile;
+  const kommentar = teile.wert === '' && teile.kommentar !== '' ? ` ${teile.kommentar}` : teile.kommentar;
+  return `${treffer?.[1] ?? ''}: ${wertSchreiben(wert)}${kommentar}`;
+}
+
+/**
+ * Setzt Felder im Frontmatter und ändert dabei nur deren Zeilen; fehlende kommen vor den schließenden Zaun. Eine Datei ohne
+ * Frontmatter bekommt eines davor, mit dem Umbruch ihrer ersten Zeile; ihr Text bleibt.
+ * @param {string} inhalt
+ * @param {Record<string, string>} felder
+ * @returns {string | null} `null` = Frontmatter oder Feld in einer Schreibweise, die sich nicht sicher ändern lässt
+ */
+export function felderSetzen(inhalt, felder) {
+  const datei = zerlegen(inhalt);
+  const { zeilen } = datei;
+  let ende = zaunEnde(zeilen);
+  if (ende === null) return null;
+  if (ende < 0) {
+    datei.einfuegen(0, ['---', ...Object.entries(felder).map(([schluessel, wert]) => `${schluessel}: ${wertSchreiben(wert)}`), '---'], 0);
+    return datei.fertig();
+  }
+  for (const [schluessel, wert] of Object.entries(felder)) {
+    const start = feldStelle(zeilen, ende, schluessel);
+    if (start === null) return null;
+    if (start < 0) {
+      datei.einfuegen(ende, [`${schluessel}: ${wertSchreiben(wert)}`], ende - 1);
+      ende += 1;
+      continue;
+    }
+    const neu = feldZeile(zeilen[start] ?? '', feldFolge(zeilen, start, ende).folge, wert);
+    if (neu === null) return null;
+    zeilen[start] = neu;
+  }
+  return datei.fertig();
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -597,9 +786,6 @@ function ticketsErgaenzen(kopf, folge, schluessel) {
   return { kopf: `tickets: ${wertSchreiben([...bestand, ...neu])}${teile.kommentar}`, anhang: [], neu };
 }
 
-/** `tickets` in einer Schreibweise, die `SCHLUESSEL_ZEILE` nicht als dieses Feld liest: ein zweites Feld entstünde. */
-const TICKETS_ANDERS = /^(?:tickets[ \t]+:|"tickets"[ \t]*:|'tickets'[ \t]*:|tickets:(?![ \t]|$))/;
-
 /**
  * Ergänzt fehlende Schlüssel im Frontmatter-Feld `tickets`. Jede andere Zeile bleibt Byte für Byte stehen, auch BOM und der
  * Zeilenumbruch je Zeile; eine neue Zeile bekommt den Umbruch ihrer Nachbarzeile.
@@ -609,53 +795,88 @@ const TICKETS_ANDERS = /^(?:tickets[ \t]+:|"tickets"[ \t]*:|'tickets'[ \t]*:|tic
  *   einer Schreibweise, die sich nicht sicher ergänzen lässt
  */
 export function ticketsEintragen(inhalt, schluessel) {
-  const bom = inhalt.startsWith('\ufeff') ? '\ufeff' : '';
-  // Abwechselnd Zeile und Umbruch.
-  const teile = inhalt.slice(bom.length).split(/(\r\n|\r|\n)/);
-  const zeilen = teile.filter((_, i) => i % 2 === 0);
-  const umbrueche = teile.filter((_, i) => i % 2 === 1);
-  const fertig = () => bom + zeilen.map((z, i) => z + (umbrueche[i] ?? '')).join('');
-  /** @param {number} stelle @param {string[]} neue @param {number} nachbar Zeile, deren Umbruch die neuen bekommen */
-  const einfuegen = (stelle, neue, nachbar) => {
-    const umbruch = umbrueche[nachbar] ?? '\n';
-    zeilen.splice(stelle, 0, ...neue);
-    umbrueche.splice(stelle, 0, ...neue.map(() => umbruch));
-  };
+  const datei = zerlegen(inhalt);
+  const { zeilen } = datei;
   const feld = `tickets: [${schluessel.join(', ')}]`;
 
-  const erste = zeilen[0] ?? '';
-  if (erste !== '---') {
-    // Ein Zaun mit Zusatz: ein eigenes Frontmatter davor wäre das zweite.
-    if (/^---(\s|$)/.test(erste)) return null;
-    einfuegen(0, ['---', feld, '---'], 0);
-    return { inhalt: fertig(), neu: schluessel };
+  const ende = zaunEnde(zeilen);
+  if (ende === null) return null;
+  if (ende < 0) {
+    datei.einfuegen(0, ['---', feld, '---'], 0);
+    return { inhalt: datei.fertig(), neu: schluessel };
   }
-  const ende = zeilen.findIndex((z, i) => i > 0 && /^(---|\.\.\.)\s*$/.test(z));
-  if (ende < 0 || !/^(---|\.\.\.)$/.test(zeilen[ende] ?? '')) return null;
-  let start = -1;
-  for (let i = 1; i < ende; i += 1) {
-    if (TICKETS_ANDERS.test(zeilen[i] ?? '')) return null;
-    if (SCHLUESSEL_ZEILE.exec(zeilen[i] ?? '')?.[1] === 'tickets') start = i;
-  }
+  const start = feldStelle(zeilen, ende, 'tickets');
+  if (start === null) return null;
   if (start < 0) {
-    einfuegen(ende, [feld], ende - 1);
-    return { inhalt: fertig(), neu: schluessel };
+    datei.einfuegen(ende, [feld], ende - 1);
+    return { inhalt: datei.fertig(), neu: schluessel };
   }
-  /** @type {string[]} */
-  const folge = [];
-  let letzte = start;
-  for (let i = start + 1; i < ende && !SCHLUESSEL_ZEILE.test(zeilen[i] ?? ''); i += 1) {
-    const zeile = zeilen[i] ?? '';
-    if (zeile.trim() === '' || zeile.trim().startsWith('#')) continue;
-    folge.push(zeile);
-    letzte = i;
-  }
+  const { folge, letzte } = feldFolge(zeilen, start, ende);
   const aenderung = ticketsErgaenzen(SCHLUESSEL_ZEILE.exec(zeilen[start] ?? '')?.[2] ?? '', folge, schluessel);
   if (aenderung === null) return null;
   if (aenderung.neu.length === 0) return { inhalt, neu: [] };
-  einfuegen(letzte + 1, aenderung.anhang, letzte);
+  datei.einfuegen(letzte + 1, aenderung.anhang, letzte);
   if (aenderung.kopf !== null) zeilen[start] = aenderung.kopf;
-  return { inhalt: fertig(), neu: aenderung.neu };
+  return { inhalt: datei.fertig(), neu: aenderung.neu };
+}
+
+/**
+ * Ob sich eine Datei vom Stand `sha` nur durch Schlüssel unterscheidet, die `ticketsEintragen` ergänzt hat: ohne die letzten
+ * Schlüssel muss genau der Blob von damals herauskommen. Eine Schreibweise, die hier fehlt (etwa mehrere Leerzeichen), gilt
+ * als Änderung von Hand.
+ * @param {string} inhalt
+ * @param {string[]} schluessel
+ * @param {string | null} sha
+ */
+export function nurTicketsErgaenzt(inhalt, schluessel, sha) {
+  return schluessel.some((_, i) => {
+    const neu = schluessel.slice(i);
+    const liste = neu.join(', ');
+    // Kopfzeile: was vor den neuen Schlüsseln stand (`bestand`) und der Kommentar dahinter, in jeder üblichen Schreibweise.
+    const [zeile = '', bestand = '', rest = ''] = new RegExp(`^tickets: \\[(.*?)(?:, )?${liste}\\](.*)$`, 'm').exec(inhalt) ?? [];
+    const werte = bestand === '' ? ['', ' []', ' [ ]', ' null', ' ~'] : [`[${bestand}]`, `[${bestand} ]`, `[${bestand},]`, bestand, `"${bestand}"`, `'${bestand}'`].map((w) => ` ${w}`);
+    return [
+      ...(zeile === '' ? [] : werte.map((wert) => inhalt.replace(zeile, () => `tickets:${wert}${rest}`))),
+      inhalt.replace(new RegExp(`^---(\r\n|\r|\n)tickets: \\[${liste}\\]\\1---\\1`), ''),
+      inhalt.replace(new RegExp(`^tickets: \\[${liste}\\](\r\n|\r|\n)`, 'm'), ''),
+      inhalt.replace(new RegExp(`^[ \\t]*- (${neu.join('|')})(\r\n|\r|\n)`, 'gm'), ''),
+    ].some((davor) => blobSha(davor) === sha);
+  });
+}
+
+/**
+ * Die Ticketschlüssel aus dem Frontmatter-Feld `tickets`, in jeder Schreibweise (Liste, Blockliste, einzelner Wert), durch
+ * „, “ getrennt; `null`, wenn keiner dasteht. Was nicht wie ein Schlüssel aussieht, fehlt. Zu viele: ganze Schlüssel, dann `…`.
+ * @param {string | undefined} roh Originalzeilen des Felds (`frontmatterLesen(…).roh.tickets`)
+ * @returns {string | null}
+ */
+export function ticketsAusRepo(roh) {
+  const werte = (roh ?? '')
+    .replace(/^tickets:/, '')
+    .split('\n')
+    .flatMap((zeile) => zeile.replace(/^\s*-(?=\s)/, '').replace(/(^|\s)#.*$/, '').split(/[,[\]"']/))
+    .map((wert) => wert.trim().toUpperCase());
+  const schluessel = [...new Set(werte.filter((wert) => TICKET_SCHLUESSEL.test(wert)))];
+  const ganz = schluessel.join(', ');
+  if (ganz.length <= MAX_TICKETS) return ganz || null;
+  return `${ganz.slice(0, ganz.lastIndexOf(', ', MAX_TICKETS - 3))}, …`;
+}
+
+/**
+ * Der Blob-SHA der Datei ohne die Felder `tickets` und `updated`: woran ein Konflikt seinen Stand wiedererkennt. Trägt jemand
+ * nur ein Ticket ein, ist es derselbe Konflikt. Ohne die beiden Felder ist es der SHA der Datei.
+ * @param {string} inhalt
+ */
+function konfliktStand(inhalt) {
+  const { bom, zeilen, umbrueche } = zerlegen(inhalt);
+  const ende = zaunEnde(zeilen) ?? -1;
+  const weg = new Set();
+  for (const feld of ['tickets', 'updated']) {
+    const start = feldStelle(zeilen, ende, feld) ?? -1;
+    if (start < 0) continue;
+    for (let i = start; i <= feldFolge(zeilen, start, ende).letzte; i += 1) weg.add(i);
+  }
+  return blobSha(bom + zeilen.map((z, i) => (weg.has(i) ? '' : z + (umbrueche[i] ?? ''))).join(''));
 }
 
 /**
@@ -765,7 +986,8 @@ function rueckmelden(plan, eingabe) {
 const VERLAUF_KOPF = /^## Verlauf[ \t]*$/;
 const ABSCHNITT_KOPF = /^## /;
 /** Zeilen, die im Text eines Menschen nicht am Zeilenanfang stehen dürfen: Überschriften, Trenner, Verlaufseinträge. */
-const HEIKEL = /^\s*(#|---|\.\.\.|- \d{4}-)/;
+// Führende Backslashes zählen mit: so bekommt auch ein selbst geschriebenes `\#` einen zweiten und bleibt beim Lesen stehen.
+const HEIKEL = /^\\*\s*(#|---|\.\.\.|- \d{4}-)/;
 
 /**
  * Text eines Menschen für den Rumpf: heikle Zeilen bekommen einen Backslash, damit sie weder Frontmatter noch Abschnitte
@@ -788,27 +1010,46 @@ function rumpfDemaskieren(text) {
 }
 
 /**
+ * Überschrift und Ende (erste Zeile danach) des Abschnitts `## Verlauf`; `start: -1`, wenn er fehlt.
+ * @param {string[]} zeilen
+ */
+function verlaufGrenzen(zeilen) {
+  const start = zeilen.findIndex((z) => VERLAUF_KOPF.test(z));
+  if (start < 0) return { start, ende: start };
+  const ende = zeilen.findIndex((z, i) => i > start && ABSCHNITT_KOPF.test(z));
+  return { start, ende: ende < 0 ? zeilen.length : ende };
+}
+
+/**
  * Teilt den Rumpf in Beschreibung (alles außer dem Verlauf) und Verlauf (Inhalt des Abschnitts, ohne Überschrift).
  * @param {string} rumpf
  */
 function rumpfTeilen(rumpf) {
   const zeilen = rumpf.split('\n');
-  const start = zeilen.findIndex((z) => VERLAUF_KOPF.test(z));
-  if (start < 0) return { beschreibung: rumpf, verlauf: null, start, ende: start };
-  let ende = zeilen.findIndex((z, i) => i > start && ABSCHNITT_KOPF.test(z));
-  if (ende < 0) ende = zeilen.length;
+  const { start, ende } = verlaufGrenzen(zeilen);
+  if (start < 0) return { beschreibung: rumpf, verlauf: null };
   const beschreibung = [...zeilen.slice(0, start), ...zeilen.slice(ende)].join('\n');
-  return { beschreibung, verlauf: zeilen.slice(start + 1, ende).join('\n'), start, ende };
+  return { beschreibung, verlauf: zeilen.slice(start + 1, ende).join('\n') };
 }
 
 /**
+ * Die Beschreibung für die Zeile: der Anfang bleibt.
+ * @param {string} text
+ */
+function anfang(text) {
+  return kuerzen(text.trim(), MAX_TEXT) || null;
+}
+
+/**
+ * Der Verlauf für die Zeile: das Ende bleibt. Fällt der Schnitt mitten in ein Surrogat-Paar, entfällt die übrige Hälfte: die
+ * Datenbank lehnt sie ab.
  * @param {string} text
  * @returns {string | null}
  */
 function kappen(text) {
   const t = text.trim();
   if (t === '') return null;
-  return t.length <= MAX_TEXT ? t : '…' + t.slice(t.length - MAX_TEXT + 1);
+  return t.length <= MAX_TEXT ? t : '…' + t.slice(t.length - MAX_TEXT + 1).replace(/^[\udc00-\udfff]/, '');
 }
 
 /**
@@ -826,35 +1067,93 @@ function verlaufEintrag(e) {
 const VERLAUF_ENTSCHEIDUNG = /^- (\d{4}-\d{2}-\d{2}T[0-9:.]+Z) · Entscheidung(?:: ([a-z_]+)| zurückgenommen)(?: · .*)?$/;
 
 /**
- * Der Stand, den das Repo zuletzt übernommen hat: die letzte Zeile `- <am> · Entscheidung: <wert> …` oder
- * `- <am> · Entscheidung zurückgenommen` im (ungekürzten) Abschnitt `## Verlauf`; `null`, wenn es keine gibt.
+ * Die Zeilen `- <am> · Entscheidung: <wert> …` und `- <am> · Entscheidung zurückgenommen` im Abschnitt `## Verlauf`.
  * @param {string | null} verlauf
- * @returns {{ am: string, wert: string | null } | null} `wert: null` = zurückgenommen, keine Entscheidung gilt
+ * @returns {{ am: string, wert: string | null }[]} `wert: null` = zurückgenommen
  */
-function letzteEntscheidung(verlauf) {
-  if (verlauf === null) return null;
-  /** @type {{ am: string, wert: string | null } | null} */
-  let letzte = null;
-  for (const zeile of verlauf.split('\n')) {
+function entscheidungsEintraege(verlauf) {
+  return (verlauf ?? '').split('\n').flatMap((zeile) => {
     const t = VERLAUF_ENTSCHEIDUNG.exec(zeile);
-    if (t !== null) letzte = { am: t[1] ?? '', wert: t[2] ?? null };
-  }
-  return letzte;
+    return t === null ? [] : [{ am: t[1] ?? '', wert: t[2] ?? null }];
+  });
 }
 
 /**
- * Hängt einen Eintrag an den Abschnitt `## Verlauf` an (legt ihn am Ende an, wenn er fehlt).
- * @param {string} rumpf
- * @param {string} eintrag
+ * Der Stand, den das Repo zuletzt übernommen hat: der letzte Eintrag im (ungekürzten) Abschnitt `## Verlauf`; `null`, wenn es
+ * keinen gibt.
+ * @param {string | null} verlauf
  */
-function verlaufAnhaengen(rumpf, eintrag) {
-  const teil = rumpfTeilen(rumpf);
-  const zeilen = rumpf.split('\n');
-  if (teil.verlauf === null) return `${rumpf.replace(/\n+$/, '')}\n\n## Verlauf\n\n${eintrag}\n`;
-  let letzte = teil.ende - 1;
-  while (letzte > teil.start && (zeilen[letzte] ?? '').trim() === '') letzte -= 1;
-  const davor = letzte === teil.start ? [...zeilen.slice(0, letzte + 1), ''] : zeilen.slice(0, letzte + 1);
-  return [...davor, eintrag, ...zeilen.slice(letzte + 1)].join('\n');
+function letzteEntscheidung(verlauf) {
+  return entscheidungsEintraege(verlauf).at(-1) ?? null;
+}
+
+/**
+ * Ob die Datei die geltende Entscheidung `e` neu trägt: als letzten Eintrag, den die gespeicherte Zeile noch nicht hat. Gilt
+ * sie nur wieder, weil eine spätere zurückgenommen wurde, ist sie nicht neu.
+ * @param {IdeeZeile | undefined} alt
+ * @param {string | null} verlauf ungekürzt, aus der Datei
+ * @param {Entscheidung} e
+ */
+function neuEntschieden(alt, verlauf, e) {
+  /** @param {{ am: string, wert: string | null } | null | undefined} eintrag */
+  const istE = (eintrag) => eintrag?.am === e.am && eintrag.wert === e.wert;
+  const [davor, zuletzt, letzte] = [-3, -2, -1].map((i) => entscheidungsEintraege(verlauf).at(i));
+  const giltWieder = zuletzt?.wert === null && davor !== undefined && davor.wert !== null && davor.am > e.am;
+  if (!istE(letzte) || giltWieder) return false;
+  const bisher = alt?.verlauf ?? null;
+  const gespeichert = letzteEntscheidung(bisher);
+  if (gespeichert !== null || !bisher?.startsWith('…')) return !istE(gespeichert);
+  // Gekappt und kein Eintrag mehr zu sehen: neu ist sie nur, wenn die Zeile genau den Verlauf davor trägt.
+  const text = `\n${verlauf ?? ''}`;
+  return kappen(text.slice(0, text.lastIndexOf(`\n- ${e.am} · Entscheidung: ${e.wert}`))) === bisher.trimEnd();
+}
+
+/**
+ * Ob die Datei etwas hat, das nur zeilengenaues Ändern erhält: irgendwo CR, im Frontmatter BOM, Leer- oder Kommentarzeile.
+ * @param {string} inhalt
+ */
+function vonHand(inhalt) {
+  if (inhalt.includes('\r')) return true;
+  const datei = zerlegen(inhalt);
+  const ende = zaunEnde(datei.zeilen) ?? -1;
+  if (ende < 0) return false;
+  return (
+    datei.bom !== '' ||
+    datei.zeilen.slice(1, ende).some((z) => z.trim() === '' || z.trim().startsWith('#'))
+  );
+}
+
+/**
+ * Hängt einen Eintrag an den Abschnitt `## Verlauf` an (legt ihn am Ende an, wenn er fehlt), mit dem Umbruch der Nachbarzeile.
+ * @param {string} inhalt Datei mit Frontmatter
+ * @param {string} eintrag
+ * @param {boolean} schonend von Hand geschriebene Datei: auch die Leerzeilen am Ende bleiben
+ */
+function verlaufAnhaengen(inhalt, eintrag, schonend) {
+  const datei = zerlegen(inhalt);
+  const zaun = zaunEnde(datei.zeilen) ?? 0;
+  const umbruch = datei.umbrueche[zaun] ?? datei.umbrueche[zaun - 1] ?? '\n';
+  const kopf = datei.bom + datei.zeilen.slice(0, zaun + 1).map((z, i) => z + (datei.umbrueche[i] ?? umbruch)).join('');
+  const roh = inhalt.slice(kopf.length);
+  const rumpf = zerlegen(roh, umbruch);
+  const { start, ende } = verlaufGrenzen(rumpf.zeilen);
+  const neue = eintrag.split('\n');
+  if (start < 0) {
+    const nl = rumpf.umbrueche.at(-1) ?? umbruch;
+    let davor = roh.replace(/[\r\n]+$/, '');
+    let abstand = nl + nl;
+    // Schonend kommt nur dazu, was zu einer Leerzeile vor der Überschrift fehlt.
+    if (schonend) {
+      const umbrueche = roh.slice(davor.length).match(/\r\n|\r|\n/g)?.length ?? 0;
+      abstand = nl.repeat(davor === '' ? 1 : Math.max(0, 2 - umbrueche));
+      davor = roh;
+    }
+    return `${kopf}${davor}${abstand}## Verlauf${nl}${nl}${neue.join(nl)}${nl}`;
+  }
+  let letzte = ende - 1;
+  while (letzte > start && (rumpf.zeilen[letzte] ?? '').trim() === '') letzte -= 1;
+  rumpf.einfuegen(letzte + 1, letzte === start ? ['', ...neue] : neue, letzte);
+  return kopf + rumpf.fertig();
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -883,7 +1182,7 @@ function dateiname(pfad) {
  * @returns {IdeeZeile}
  */
 function zeileAusDatei(datei, id, zeile, konto) {
-  const { daten, rumpf } = frontmatterLesen(datei.inhalt);
+  const { daten, rumpf, roh } = frontmatterLesen(datei.inhalt);
   const teil = rumpfTeilen(rumpf);
   const summary = text(daten.summary);
   const sha = datei.sha.toLowerCase();
@@ -891,7 +1190,7 @@ function zeileAusDatei(datei, id, zeile, konto) {
     id,
     pfad: datei.pfad,
     titel: ideeTitel(text(daten.title)) || ideeTitel(dateiname(datei.pfad)) || id,
-    beschreibung: kappen(rumpfDemaskieren(mehrzeilig(teil.beschreibung))) ?? (summary === undefined ? null : kappen(mehrzeilig(summary))),
+    beschreibung: anfang(rumpfDemaskieren(mehrzeilig(teil.beschreibung))) ?? (summary === undefined ? null : anfang(mehrzeilig(summary))),
     bereich: bereichAusRepo(text(daten.area)),
     status: statusNachCockpit(text(daten.status)) ?? 'offen',
     verlauf: teil.verlauf === null ? null : kappen(teil.verlauf),
@@ -900,7 +1199,17 @@ function zeileAusDatei(datei, id, zeile, konto) {
     konflikt: null,
     geloescht_am: null,
     geloescht_von: null,
+    tickets: ticketsAusRepo(roh.tickets),
   };
+}
+
+/**
+ * Dieselbe Datei am selben Pfad wie beim letzten Abgleich: was jetzt anders ist, liest nur der Abgleich anders.
+ * @param {IdeeZeile} alt
+ * @param {IdeeZeile} neu
+ */
+function ungeaendert(alt, neu) {
+  return alt.geloescht_am === null && alt.blob_sha !== null && alt.blob_sha === neu.blob_sha && alt.pfad === neu.pfad;
 }
 
 /**
@@ -909,8 +1218,43 @@ function zeileAusDatei(datei, id, zeile, konto) {
  */
 function zeileGleich(a, b) {
   /** @type {(keyof IdeeZeile)[]} */
-  const felder = ['id', 'pfad', 'titel', 'beschreibung', 'bereich', 'status', 'verlauf', 'erstellt_von_konto', 'blob_sha', 'konflikt', 'geloescht_am', 'geloescht_von'];
+  const felder = ['id', 'pfad', 'titel', 'beschreibung', 'bereich', 'status', 'verlauf', 'erstellt_von_konto', 'blob_sha', 'konflikt', 'geloescht_am', 'geloescht_von', 'tickets'];
   return felder.every((f) => (a[f] ?? null) === (b[f] ?? null) || (f === 'geloescht_am' && a[f] !== null && b[f] !== null));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Meldungen
+
+/**
+ * @param {string} art Kennung der Ereignisart im Manifest
+ * @param {{ id: string, titel: string }} idee
+ * @param {{ stand?: string, betrifft?: string }} [weiter] `stand` unterscheidet Meldungen derselben Art zu derselben Idee
+ * @returns {Ereignis}
+ */
+function ereignis(art, { id, titel }, { stand, betrifft } = {}) {
+  return {
+    idee: id,
+    schluessel: [art, id, ...(stand === undefined ? [] : [stand])].join(':'),
+    rumpf: { schluessel: `${MODUL}.${art}`, ...(betrifft === undefined ? {} : { betrifft }), daten: { titel: ereignisTitel(titel), idee: id } },
+  };
+}
+
+/**
+ * Wartet der Schreib-Branch zu lange auf seine Übernahme? Eine Meldung je Stand des Branches (`speichern-haengt:<Commit>`).
+ * @param {unknown} commit `commit` aus der Antwort von Forgejo auf `GET …/branches/<name>`
+ * @param {string} jetzt
+ * @returns {{ meldung: Meldung | null, hinweis: string | null }}
+ */
+export function branchHaengt(commit, jetzt) {
+  const { id, timestamp } = /** @type {{ id?: unknown, timestamp?: unknown }} */ (commit ?? {});
+  // Nur mit Zeitzone: ohne sie läse `Date.parse` die Zeit in der Zone des Servers.
+  const seit = typeof timestamp === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(timestamp) ? Date.parse(timestamp) : NaN;
+  if (typeof id !== 'string' || !SHA.test(id) || Number.isNaN(seit)) {
+    return { meldung: null, hinweis: 'letzter Commit des Schreib-Branches nicht lesbar, ob er zu lange steht, bleibt offen' };
+  }
+  if (Date.parse(jetzt) - seit <= BRANCH_FRIST_MS) return { meldung: null, hinweis: null };
+  const titel = 'Änderungen warten seit über 30 Minuten im Repo auf die Übernahme';
+  return { meldung: { schluessel: `speichern-haengt:${id}`, rumpf: { schluessel: `${MODUL}.speichern-haengt`, daten: { titel } } }, hinweis: null };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -927,11 +1271,48 @@ function nachricht(titel, betreff, warum) {
 }
 
 /**
+ * Die Nummern der Erfassung, aus der eine Datei entstand (`cockpit_erfassung`, `source`).
+ * @param {Record<string, FrontmatterWert>} daten
+ */
+function erfassungsNummern(daten) {
+  const quelle = /^cockpit:erfassung-(\d+)$/.exec(text(daten.source)?.trim() ?? '')?.[1];
+  return [text(daten.cockpit_erfassung)?.trim(), quelle].filter((nr) => nr !== undefined);
+}
+
+/**
+ * Das Frontmatter einer neuen Datei.
+ * @param {Format} format
+ * @param {{ titel: string, beschreibung: string, bereich: string, id: string, erfassung: string, tag: string }} idee
+ * @returns {Record<string, FrontmatterWert>}
+ */
+function neueFelder(format, { titel, beschreibung, bereich, id, erfassung, tag }) {
+  const summary = kuerzen(einzeilig(beschreibung), 200) || titel;
+  const kopf = { title: titel, type: 'idea', status: 'open' };
+  const zeiten = { created: tag, updated: tag };
+  if (format !== 'wissensbasis') return { ...kopf, area: bereich, summary, ...zeiten, cockpit_id: id, cockpit_erfassung: erfassung };
+  return {
+    ...kopf,
+    area: 'unsortiert',
+    summary,
+    ...(bereich === 'sonstiges' ? {} : { tags: [bereich] }),
+    ...zeiten,
+    source: `cockpit:erfassung-${erfassung}`,
+  };
+}
+
+/**
  * @param {Partial<Eingabe>} eingabe
  * @returns {Plan}
  */
 export function planen(eingabe) {
   const jetzt = eingabe.jetzt ?? new Date().toISOString();
+  const format = eingabe.format ?? 'standard';
+  const schreibweg = eingabe.schreibweg ?? 'direkt';
+  /** @param {Commit} commit @returns {boolean} ob der Stand mit diesem Lauf auf dem Hauptzweig ist */
+  const schreiben = (commit) => {
+    if (schreibweg !== 'gesperrt') plan.commits.push(commit);
+    return schreibweg === 'direkt';
+  };
   const ideen = eingabe.ideen ?? [];
   const erfassungen = [...(eingabe.erfassungen ?? [])].sort((a, b) => Number(a.id) - Number(b.id));
   /** @type {string[]} */
@@ -989,11 +1370,12 @@ export function planen(eingabe) {
   const unlesbar = new Set(dateien.filter((d) => d.unlesbar === true).map((d) => d.pfad));
   for (const pfad of unlesbar) hinweise.push(`${pfad}: kein gültiges UTF-8, Datei bleibt unangetastet`);
 
-  // 2. Erfassungen: schon im Repo (cockpit_erfassung) → nur quittieren; sonst neue Datei.
+  // 2. Erfassungen: schon im Repo (cockpit_erfassung oder source) → nur quittieren; sonst neue Datei.
   const erfassungImRepo = new Map();
   for (const d of dateien) {
-    const nr = text(frontmatterLesen(d.inhalt).daten.cockpit_erfassung)?.trim();
-    if (nr !== undefined && offeneErfassung.has(nr)) erfassungImRepo.set(nr, d.pfad);
+    for (const nr of erfassungsNummern(frontmatterLesen(d.inhalt).daten)) {
+      if (offeneErfassung.has(nr)) erfassungImRepo.set(nr, d.pfad);
+    }
   }
   const pfadeKlein = new Set([...dateien.map((d) => d.pfad), ...ideen.map((z) => z.pfad)].map((p) => p.toLowerCase()));
   /** @type {Map<string, string>} Ersteller je Pfad aus offenen Erfassungen */
@@ -1012,23 +1394,13 @@ export function planen(eingabe) {
     const pfad = `${ORDNER}/${id}.md`;
     pfadeKlein.add(pfad);
     const titel = ideeTitel(e.werte.titel) || id;
-    const beschreibung = mehrzeilig(e.werte.beschreibung).trim().slice(0, MAX_TEXT);
+    const beschreibung = Array.from(mehrzeilig(e.werte.beschreibung).trim()).slice(0, MAX_TEXT).join('');
     const inhalt = frontmatterSchreiben(
-      {
-        title: titel,
-        type: 'idea',
-        status: 'open',
-        area: bereichAusErfassung(e.werte.bereich),
-        summary: kuerzen(einzeilig(beschreibung), 200) || titel,
-        created: datum(jetzt),
-        updated: datum(jetzt),
-        cockpit_id: id,
-        cockpit_erfassung: e.id,
-      },
+      neueFelder(format, { titel, beschreibung, bereich: bereichAusErfassung(e.werte.bereich), id, erfassung: e.id, tag: datum(jetzt) }),
       beschreibung === '' ? '' : `\n${rumpfMaskieren(beschreibung)}\n`,
     );
     const neu = { pfad, sha: blobSha(inhalt), inhalt };
-    plan.commits.push({
+    const imHauptzweig = schreiben({
       idee: id,
       pfad,
       inhalt,
@@ -1036,9 +1408,10 @@ export function planen(eingabe) {
       neuer_sha: neu.sha,
       nachricht: nachricht(titel, 'Idee %t aus dem Cockpit übernommen', `Im Cockpit erfasst (Erfassung ${e.id}); der Abgleich legt jede Erfassung als Datei an, damit sie im Repo weitergeführt wird.`),
     });
+    if (!imHauptzweig) continue;
     plan.upserts.push(zeileAusDatei(neu, id, undefined, e.von.id));
     plan.quittungen.push({ idee: id, erfassung: e.id, vorgang_id: id });
-    plan.ereignisse.push({ idee: id, rumpf: { schluessel: `${MODUL}.idee-neu`, daten: { titel: ereignisTitel(titel), idee: id } } });
+    plan.ereignisse.push(ereignis('idee-neu', { id, titel }));
   }
 
   // 3. Jede Datei: geltende Entscheidung (oder ihre Rücknahme) schreiben, Konflikt melden oder die Zeile nachziehen.
@@ -1070,6 +1443,19 @@ export function planen(eingabe) {
     const unveraendert = alt !== undefined && alt.blob_sha !== null && alt.blob_sha === ausRepo.blob_sha && alt.geloescht_am === null;
 
     const schluessel = tickets.get(id);
+    const ersteller = ausRepo.erstellt_von_konto;
+    const zurueckMelden = () => {
+      if (ersteller === null || e === undefined) return;
+      plan.ereignisse.push(ereignis('idee-zurueck', ausRepo, { stand: e.am, betrifft: ersteller }));
+    };
+    // Über den Branch kam nur, was der Agent schrieb, und im Cockpit gilt schon etwas anderes: erst nachziehen.
+    const nurEigenes =
+      schreibweg !== 'direkt' && aktion !== null && alt !== undefined && !unveraendert &&
+      (eigeneEintraege(alt, ausRepo, verlauf) || (unberuehrt(alt, ausRepo, ausRepo.verlauf, undefined) && nurTicketsErgaenzt(d.inhalt, schluessel ?? [], alt.blob_sha)));
+    // Nur die Tickets sind anders, das ist keine Überarbeitung: ebenfalls erst nachziehen, der nächste Lauf schreibt. Ein schon
+    // gemeldeter Konflikt bleibt einer.
+    const nurTickets = alt !== undefined && (alt.tickets ?? null) !== ausRepo.tickets && unberuehrt(alt, ausRepo, ausRepo.verlauf, undefined);
+    if (nurEigenes || (nurTickets && !unveraendert && alt.konflikt === null)) aktion = null;
     /** @param {string} inhalt */
     const mitTickets = (inhalt) => {
       if (schluessel === undefined) return null;
@@ -1078,9 +1464,15 @@ export function planen(eingabe) {
       return ergebnis;
     };
 
-    if (aktion !== null && unveraendert) {
-      const { daten, rumpf, roh } = frontmatterLesen(d.inhalt);
-      const entschieden = frontmatterSchreiben({ ...daten, status: statusNachRepo(aktion.ziel) ?? 'open', updated: datum(jetzt) }, verlaufAnhaengen(rumpf, aktion.eintraege.join('\n')), roh);
+    const gesetzt = aktion !== null && unveraendert ? felderSetzen(d.inhalt, { status: statusNachRepo(aktion.ziel, format) ?? 'open', updated: aktualisiertAm(d.inhalt, jetzt) }) : undefined;
+    if (gesetzt === null) {
+      plan.hinweise.push(`${d.pfad}: Entscheidung nicht geschrieben, Schreibweise von Frontmatter, „status“ oder „updated“ nicht eindeutig`);
+      // Kein Konflikt, denn kein Mensch hat die Datei seither geändert: weiter wie ohne Entscheidung (Tickets, Zeile).
+      aktion = null;
+    }
+
+    if (aktion !== null && typeof gesetzt === 'string') {
+      const entschieden = verlaufAnhaengen(gesetzt, aktion.eintraege.join('\n'), vonHand(d.inhalt));
       const inhalt = mitTickets(entschieden)?.inhalt ?? entschieden;
       const neu = { pfad: d.pfad, sha: blobSha(inhalt), inhalt };
       const ae = aktion.e;
@@ -1095,26 +1487,26 @@ export function planen(eingabe) {
       } else {
         continue;
       }
-      plan.commits.push({ idee: id, pfad: d.pfad, inhalt, sha: d.sha, neuer_sha: neu.sha, nachricht: nachricht(ausRepo.titel, betreff, warum) });
-      // Nur die Entscheidung übertragen ist keine Änderung der Idee; eine Rücknahme braucht wieder einen Menschen.
-      plan.upserts.push({ ...zeileAusDatei(neu, id, alt, ausRepo.erstellt_von_konto), ...(aktion.zurueck ? {} : { still: true }) });
-      const ersteller = ausRepo.erstellt_von_konto;
-      if (!aktion.zurueck && ae?.wert === 'nicht_ausgereift' && ersteller !== null) {
-        plan.ereignisse.push({ idee: id, rumpf: { schluessel: `${MODUL}.idee-zurueck`, betrifft: ersteller, daten: { titel: ereignisTitel(ausRepo.titel), idee: id } } });
+      if (schreiben({ idee: id, pfad: d.pfad, inhalt, sha: d.sha, neuer_sha: neu.sha, nachricht: nachricht(ausRepo.titel, betreff, warum) })) {
+        // Nur die Entscheidung übertragen ist keine Änderung der Idee; eine Rücknahme braucht wieder einen Menschen.
+        plan.upserts.push({ ...zeileAusDatei(neu, id, alt, ersteller), ...(aktion.zurueck ? {} : { still: true }) });
+        if (!aktion.zurueck && ae?.wert === 'nicht_ausgereift') zurueckMelden();
+        continue;
       }
-      continue;
-    }
-
-    if (aktion !== null && ausRepo.status !== aktion.ziel) {
-      const marke = `${ausRepo.blob_sha ?? d.sha}|${aktion.marke}`.slice(0, 200);
+    } else if (aktion !== null && ausRepo.status !== aktion.ziel) {
+      const marke = `${konfliktStand(d.inhalt)}|${aktion.marke}`.slice(0, 200);
+      // Bis 0.4.0 stand in der Marke der SHA der ganzen Datei: derselbe Konflikt, still umstellen.
+      const gemeldet = [marke, `${ausRepo.blob_sha ?? d.sha}|${aktion.marke}`.slice(0, 200)];
       plan.konflikte.push({ idee: id, pfad: d.pfad, grund: `Datei im Repo geändert, Stand „${aktion.ziel}“ aus dem Cockpit (${aktion.marke}) noch nicht übernommen` });
-      if (alt?.konflikt !== marke) {
+      if (alt === undefined || alt.konflikt === null || !gemeldet.includes(alt.konflikt)) {
         // Nie eine gelöschte Zeile durchreichen: dann die Zeile aus der Datei, ohne `blob_sha` (gilt weiter als geändert).
         const basis = alt !== undefined && alt.geloescht_am === null ? alt : { ...ausRepo, blob_sha: null };
         // Die Marke allein ist keine Änderung; steht in der Datei Überarbeitetes, ist die Idee wieder eine Aufgabe.
         const still = basis === alt && unberuehrt(alt, ausRepo, ausRepo.verlauf, undefined);
-        plan.upserts.push({ ...basis, konflikt: marke, ...(still ? { still } : {}) });
-        plan.ereignisse.push({ idee: id, rumpf: { schluessel: `${MODUL}.konflikt`, daten: { titel: ereignisTitel(ausRepo.titel), idee: id } } });
+        plan.upserts.push({ ...basis, konflikt: marke, tickets: ausRepo.tickets ?? null, ...(still ? { still } : {}) });
+        plan.ereignisse.push(ereignis('konflikt', ausRepo, { stand: marke }));
+      } else if (alt.geloescht_am === null && (alt.konflikt !== marke || (alt.tickets ?? null) !== ausRepo.tickets)) {
+        plan.upserts.push({ ...alt, konflikt: marke, tickets: ausRepo.tickets ?? null, still: true });
       }
       continue;
     }
@@ -1125,25 +1517,29 @@ export function planen(eingabe) {
       const neu = { pfad: d.pfad, sha: blobSha(eingetragen.inhalt), inhalt: eingetragen.inhalt };
       const betreff = `%t Ticket ${eingetragen.neu.join(', ')} eingetragen`;
       const warum = 'Im Cockpit wurde zu dieser Idee ein Ticket erzeugt; der Schlüssel steht damit auch im Repo.';
-      plan.commits.push({ idee: id, pfad: d.pfad, inhalt: neu.inhalt, sha: d.sha, neuer_sha: neu.sha, nachricht: nachricht(ausRepo.titel, betreff, warum) });
-      plan.upserts.push(zeileAusDatei(neu, id, alt, ausRepo.erstellt_von_konto));
-      continue;
+      if (schreiben({ idee: id, pfad: d.pfad, inhalt: neu.inhalt, sha: d.sha, neuer_sha: neu.sha, nachricht: nachricht(ausRepo.titel, betreff, warum) })) {
+        plan.upserts.push({ ...zeileAusDatei(neu, id, alt, ersteller), still: true });
+        continue;
+      }
     }
 
     if (alt === undefined || !zeileGleich(alt, ausRepo)) {
-      // Nachziehen ohne Zutun eines Menschen: aufgelöste Konfliktmarke, oder der Commit steht schon im Repo (seine Antwort
-      // oder das Speichern ging verloren).
-      let still = alt !== undefined && alt.konflikt !== null && unberuehrt(alt, ausRepo, ausRepo.verlauf, e?.wert);
+      // Nachziehen ohne Zutun eines Menschen: dieselbe Datei wird anders gelesen (Update), aufgelöste Konfliktmarke, oder
+      // der Commit steht schon im Repo (seine Antwort oder das Speichern ging verloren). Ebenso, wenn nur die Tickets anders sind.
+      let still = alt !== undefined && (nurEigenes || nurTickets || ungeaendert(alt, ausRepo) || (alt.konflikt !== null && unberuehrt(alt, ausRepo, ausRepo.verlauf, e?.wert)));
       if (!still && alt !== undefined && e !== undefined && ausRepo.status === e.wert && letzte?.am === e.am && letzte?.wert === e.wert) {
         const davor = verlaufOhneEintrag(verlauf, e);
         still = davor !== undefined && unberuehrt(alt, ausRepo, davor, e.wert);
       }
       plan.upserts.push({ ...ausRepo, ...(still ? { still } : {}) });
     }
+    // Der Commit steht im Repo, gemeldet wurde noch nicht: über den Branch, oder im direkten Weg nach verlorener Antwort bzw.
+    // gescheitertem Speichern.
+    if (!unveraendert && e?.wert === 'nicht_ausgereift' && neuEntschieden(alt, verlauf, e)) zurueckMelden();
     // Ohne Zeile wurde nie gemeldet (erst speichern, dann melden). Eine Erfassung aus dem Cockpit, deren Speichern scheiterte,
     // wird hier nachgeholt, auch im ersten Lauf.
     if (alt === undefined && ausRepo.status === 'offen' && (!ersterLauf || kontoNachPfad.has(d.pfad))) {
-      plan.ereignisse.push({ idee: id, rumpf: { schluessel: `${MODUL}.idee-neu`, daten: { titel: ereignisTitel(ausRepo.titel), idee: id } } });
+      plan.ereignisse.push(ereignis('idee-neu', ausRepo));
     }
   }
 
@@ -1187,9 +1583,29 @@ function unberuehrt(alt, neu, verlauf, entschieden) {
 }
 
 /**
+ * Trägt `neu` (aus der Datei) gegenüber der gespeicherten Zeile nur Einträge, die der Agent selbst an den Verlauf gehängt hat,
+ * und den Status dazu? Welche Entscheidung das war, muss nicht mehr gelten.
+ * @param {IdeeZeile} alt
+ * @param {IdeeZeile} neu
+ * @param {string | null} verlauf ungekürzt, aus der Datei
+ */
+function eigeneEintraege(alt, neu, verlauf) {
+  const letzte = letzteEntscheidung(verlauf);
+  if (letzte === null || neu.status !== (letzte.wert ?? 'offen') || !unberuehrt(alt, neu, alt.verlauf, neu.status)) return false;
+  const zeilen = (verlauf ?? '').trimEnd().split('\n');
+  for (let i = zeilen.length - 1; i >= 0; i -= 1) {
+    const zeile = zeilen[i] ?? '';
+    if (VERLAUF_ENTSCHEIDUNG.test(zeile)) {
+      if (kappen(zeilen.slice(0, i).join('\n')) === (alt.verlauf?.trimEnd() ?? null)) return true;
+    } else if (!zeile.startsWith('  >')) return false;
+  }
+  return false;
+}
+
+/**
  * Bündelt einen Plan je Idee. Die Rückmeldung schreibt der Workflow zuerst und für sich; dann je Idee Commit, Upsert,
- * Quittung, Ereignisse. Ein Bündel, dessen Commit scheitert, endet dort — die Zeile bleibt alt (bis auf die Rückmeldung), die
- * Erfassung offen, der nächste Lauf plant neu.
+ * Quittung; die Meldungen speichert der Upsert mit. Ein Bündel, dessen Commit scheitert, endet dort — die Zeile bleibt alt
+ * (bis auf die Rückmeldung), die Erfassung offen, der nächste Lauf plant neu.
  * @param {Plan} plan
  * @returns {Schritt[]}
  */
@@ -1200,7 +1616,7 @@ export function schritte(plan) {
   const schritt = (idee) => {
     let s = nachIdee.get(idee);
     if (s === undefined) {
-      s = { idee, commit: null, upsert: null, quittung: null, ereignisse: [], rueckmeldung: null };
+      s = { idee, commit: null, upsert: null, quittung: null, meldungen: [], rueckmeldung: null };
       nachIdee.set(idee, s);
     }
     return s;
@@ -1208,24 +1624,49 @@ export function schritte(plan) {
   for (const c of plan.commits) schritt(c.idee).commit = c;
   for (const u of plan.upserts) schritt(u.id).upsert = u;
   for (const q of plan.quittungen) schritt(q.idee).quittung = q;
-  for (const e of plan.ereignisse) schritt(e.idee).ereignisse.push(e.rumpf);
+  for (const e of plan.ereignisse) schritt(e.idee).meldungen.push({ schluessel: e.schluessel, rumpf: e.rumpf });
   for (const m of plan.rueckmeldungen) schritt(m.id).rueckmeldung = m;
   return [...nachIdee.values()];
 }
 
 /**
- * Der Rumpf für Forgejo `POST /api/v1/repos/<owner>/<repo>/contents` (mehrere Dateien in einem Commit, hier genau eine):
- * `create` für eine neue Datei, `update` mit dem bisherigen Blob-SHA — hat ein Mensch die Datei inzwischen geändert, lehnt
- * Forgejo ab und nichts wird überschrieben.
+ * Der Rumpf für Forgejo `POST /api/v1/repos/<owner>/<repo>/contents`, ein Commit mit allen Dateien: `create` für eine neue
+ * Datei, `update` mit dem bisherigen Blob-SHA — hat ein Mensch die Datei inzwischen geändert, lehnt Forgejo ab und nichts
+ * wird überschrieben.
+ * @param {Commit[]} commits
+ * @param {string} message
+ * @param {{ zweig: string, autorEmail: string }} einstellungen
+ */
+function anfrage(commits, message, einstellungen) {
+  const person = { name: AGENT, email: einstellungen.autorEmail };
+  const files = commits.map((commit) => {
+    /** @type {{ operation: string, path: string, content: string, sha?: string }} */
+    const datei = { operation: commit.sha === null ? 'create' : 'update', path: commit.pfad, content: textNachBase64(commit.inhalt) };
+    if (commit.sha !== null) datei.sha = commit.sha;
+    return datei;
+  });
+  return { branch: einstellungen.zweig, message, author: person, committer: person, files };
+}
+
+/**
+ * Die Anfrage für eine Datei auf den Hauptzweig.
  * @param {Commit} commit
  * @param {{ zweig: string, autorEmail: string }} einstellungen
  */
 export function forgejoAnfrage(commit, einstellungen) {
-  const person = { name: AGENT, email: einstellungen.autorEmail };
-  /** @type {{ operation: string, path: string, content: string, sha?: string }} */
-  const datei = { operation: commit.sha === null ? 'create' : 'update', path: commit.pfad, content: textNachBase64(commit.inhalt) };
-  if (commit.sha !== null) datei.sha = commit.sha;
-  return { branch: einstellungen.zweig, message: commit.nachricht, author: person, committer: person, files: [datei] };
+  return anfrage([commit], commit.nachricht, einstellungen);
+}
+
+/**
+ * Die eine Anfrage für alle Dateien eines Laufs auf den neuen Branch `schreibBranch`, ausgehend vom Hauptzweig. Gibt es den
+ * Branch schon, lehnt Forgejo ab.
+ * @param {Commit[]} commits mindestens einer
+ * @param {{ zweig: string, schreibBranch: string, autorEmail: string }} ziel
+ */
+export function branchAnfrage(commits, ziel) {
+  const einzeln = commits.length === 1 ? commits[0]?.nachricht : undefined;
+  const gemeinsam = `wissen(ideen): ${String(commits.length)} Änderungen aus dem Cockpit übernommen\n\nWarum: Im Cockpit erfasst, entschieden oder als Ticket beauftragt; der Abgleich bündelt alles aus einem Lauf in einem Commit.`;
+  return { ...anfrage(commits, einzeln ?? gemeinsam, ziel), new_branch: ziel.schreibBranch };
 }
 
 /**
@@ -1244,7 +1685,7 @@ function repoDatei(pfad, sha, base64) {
     // `String.fromCodePoint` außerhalb von Unicode: nur diese Datei fällt aus.
     if (!(fehler instanceof RangeError)) throw fehler;
   }
-  // Ein Zeichen je Byte, nur um `cockpit_id` und `cockpit_erfassung` (ASCII) zu erkennen; geschrieben wird daraus nie.
+  // Ein Zeichen je Byte, nur um `cockpit_id`, `cockpit_erfassung` und `source` (ASCII) zu erkennen; geschrieben wird daraus nie.
   return { pfad, sha, inhalt: base64NachBytes(base64).map((b) => String.fromCharCode(b)).join(''), unlesbar: true };
 }
 
@@ -1300,7 +1741,8 @@ export function repoDateienAus(ordner, antworten, lebende = 0) {
  * Der Parameter für die Postgres-Knoten „Idee speichern“ und „Rückmeldung speichern“: Upsert bzw. Rückmeldung als JSON,
  * Base64-kodiert, damit n8n ihn nicht an Kommas zerlegt. Die SQL dekodiert mit `convert_from(decode($1, 'base64'), 'UTF8')::jsonb`.
  * @param {IdeeZeile | Rueckmeldung | null} upsert
+ * @param {Meldung[]} [meldungen] was „Idee speichern“ in derselben Anweisung unter `wissen.meldung` ablegt
  */
-export function upsertParameter(upsert) {
-  return textNachBase64(JSON.stringify(upsert));
+export function upsertParameter(upsert, meldungen = []) {
+  return textNachBase64(JSON.stringify(meldungen.length === 0 ? upsert : { ...upsert, meldungen }));
 }

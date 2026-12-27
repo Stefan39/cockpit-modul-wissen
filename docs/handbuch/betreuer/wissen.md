@@ -8,7 +8,8 @@ Tabellen, Views und Datenbankrollen an; die Daten schreibt der Agent. Das Cockpi
 Der Agent `wissen-sync` ist ein n8n-Workflow (unten „Abgleich“). Ohne ihn kommen keine Ideen an, und Entscheidungen stehen
 nicht in der Liste.
 
-Schon mit 0.3.0 installiert? Dann weiter bei [„Von 0.3.0 auf 0.4.0“](#von-030-auf-040). Von Hand eingerichtet (bis Version
+Schon mit 0.4.0 installiert? Dann weiter bei [„Von 0.4.0 auf 0.5.0“](#von-040-auf-050), mit 0.3.0 zuerst bei
+[„Von 0.3.0 auf 0.4.0“](#von-030-auf-040). Von Hand eingerichtet (bis Version
 0.2.1)? Dann weiter bei [„Von 0.2.1 umsteigen“](#von-021-umsteigen). Das Einrichten ohne Installer beschreibt nur noch
 [der Stand 0.2.1](https://github.com/Stefan39/cockpit-modul-wissen/blob/fe298a6/docs/handbuch/betreuer/wissen.md).
 
@@ -16,7 +17,7 @@ Schon mit 0.3.0 installiert? Dann weiter bei [„Von 0.3.0 auf 0.4.0“](#von-03
 
 | Teil | Datei | Wer schreibt |
 | --- | --- | --- |
-| Fachschema `wissen` (Tabelle `idee`, Buchführung `_migration`) | `sql/wissen/0001_idee.sql`, `0002_abgleich.sql`, `0003_rueckmeldung.sql` | der Agent `wissen-sync` |
+| Fachschema `wissen` (Tabellen `idee` und `meldung`, Buchführung `_migration`) | `sql/wissen/0001_idee.sql`, `0002_abgleich.sql`, `0003_rueckmeldung.sql`, `0004_meldung.sql` | der Agent `wissen-sync` |
 | Rechte der Rolle `wissen_agent` | `sql/rechte.sql` | – |
 | Modul-View | `sql/views/v_modul_wissen_idee.sql` | niemand (liest nur `wissen.idee`) |
 | Widget-View | `sql/views/v_modul_wissen_widget_offen.sql` | niemand |
@@ -32,7 +33,7 @@ Agent in `wissen.idee` ein (`entscheidung`, `entschieden_am`, `ticket_url`).
 ## Welcher Stand gilt
 
 `wissen.idee.status` ist der Stand aus dem Repo (`offen`, `geplant`, `nicht_ausgereift`, `verworfen`, `erledigt`, abgebildet
-vom englischen Frontmatter `open`, `planned`, `immature`, `rejected`, `done`). Die Modul-View rechnet daraus den Stand im
+vom englischen Frontmatter, siehe die Tabelle unter „Abgleich“). Die Modul-View rechnet daraus den Stand im
 Cockpit, in dieser Reihenfolge:
 
 1. **`erledigt` im Repo geht allem vor.** Erledigt wird eine Idee nur im Repo, nach der Umsetzung.
@@ -59,7 +60,7 @@ im Cockpit unter **Verwaltung → Module → Modul hinzufügen**:
 | Feld | Wert |
 | --- | --- |
 | Adresse | `https://github.com/Stefan39/cockpit-modul-wissen` |
-| Version | `0.4.0` |
+| Version | `0.5.0` |
 
 **Paket prüfen**, dann **Installation beantragen**. Wer freigibt, steht im
 [Admin-Handbuch des Cockpits](https://github.com/Stefan39/cockpit/blob/main/docs/handbuch/admin/module.md). Spätere Versionen
@@ -76,8 +77,8 @@ Unter **Verwaltung → Module** beim Modul „Wissen“ auf **Einrichten**:
 3. **Token erzeugen.** Es erscheint **genau einmal**, gilt nur für das Modul „Wissen“ und hat genau die Rechte, die der Agent
    braucht (`vorgang_lesen`, `modul_schreiben`). Die Anmeldung darf dafür höchstens 15 Minuten alt sein. Der Betriebs-Admin
    kann das immer; die Betreuung braucht bei diesem Fachmodul seine Freigabe „Lesen und entscheiden“ (Verwaltung → Betreuung).
-4. **Passwort der Datenbankrolle** `wissen_agent` (sie liest und schreibt nur `wissen.idee`, kein `DELETE`, nichts in
-   `cockpit`) auf dem Server setzen:
+4. **Passwort der Datenbankrolle** `wissen_agent` (sie liest und schreibt nur `wissen.idee` und `wissen.meldung`, kein
+   `DELETE`, nichts in `cockpit`) auf dem Server setzen:
 
    ```bash
    docker compose exec cockpit-installer node dist/cli/index.js agent-zugang wissen
@@ -103,12 +104,59 @@ einen Link außerhalb davon, lehnt das Cockpit ihn ab, und der Auftrag bleibt au
 ein, bevor jemand das erste Ticket erzeugt.
 
 Ein eigenes Repo (Fork) braucht es dafür nicht mehr. Haben Sie für eine andere Domain früher einen installiert, übernehmen Sie
-dort den Stand 0.4.0: der Installer ersetzt nur ein Modul mit derselben `quelle`.
+dort den Stand 0.5.0: der Installer ersetzt nur ein Modul mit derselben `quelle`.
+
+## Von 0.4.0 auf 0.5.0
+
+Neu in 0.5.0: das Schreiben über einen geprüften Branch und das Format `wissensbasis` ([„Schreibweg“](#schreibweg)), Meldungen, die
+wiederholt werden, bis das Cockpit sie annimmt ([„Meldungen“](#meldungen)), und „Tickets im Repo“ auf der Detailseite. Ideen,
+Entscheidungen und Aufträge bleiben unverändert, **ebenso Token und Passwort der Datenbankrolle.** Für das Neue braucht es die neue
+n8n-Vorlage; die alte läuft bis zum Tausch weiter.
+
+1. **Sicherung der Datenbank** anlegen
+   ([Sicherung und Wiederherstellung](https://github.com/Stefan39/cockpit/blob/main/docs/handbuch/betreuer/sicherung.md)).
+   Zurück auf 0.4.0 führt nur sie: ältere Versionen lehnt der Installer ab.
+2. **Zuerst das Modul aktualisieren:** unter Verwaltung → Module die Version `0.5.0` installieren (wie oben unter „Installieren“).
+   Die neue Vorlage läuft nicht gegen das alte Schema.
+3. Unter **Einrichten** die **Vorlage herunterladen** und in n8n als neuen Workflow importieren. Noch nicht aktivieren.
+4. Im Knoten **„Einstellungen“** die Werte des alten Workflows eintragen. Neu sind `schreiben`, `schreibBranch` und `format`: mit den
+   Vorgaben schreibt der Agent wie bisher direkt auf `zweig`.
+5. **An jedem Knoten den Zugang prüfen** (Tabelle unter [„Einrichten in n8n“](#einrichten-in-n8n)). n8n setzt beim Import
+   gelegentlich einen fremden ein, ohne zu warnen. Neu sind „Schreib-Branch lesen“, „Meldungen lesen“ und „Ergebnis festhalten“.
+6. **Die Einstellungen des Workflows** (Workflow → Settings) gehen beim Import verloren: Zeitlimit (Timeout) und Error-Workflow
+   vom alten Workflow übernehmen.
+7. **Ein Lauf von Hand** („Execute workflow“, Auslöser „Alle 5 Minuten“), während beim alten gerade keine Ausführung läuft. Er muss
+   ohne Fehler durchlaufen und füllt „Tickets im Repo“; „Zuletzt geändert“ bleibt, und dafür kommt keine Meldung.
+8. Erst dann **den alten Workflow deaktivieren**, warten, bis keine Ausführung mehr läuft, und **den neuen aktivieren.** Nie beide
+   zugleich: sie schrieben und meldeten doppelt. Läuft der neue, den alten entfernen.
+
+### Auf ein anderes Repo mit geschütztem Hauptzweig umziehen
+
+Erst nach dem Update und getrennt davon, in zwei Stufen. Steht im alten Repo noch ein Branch des Agenten, zuerst übernehmen lassen
+und einen Lauf abwarten; davor wieder eine Sicherung anlegen.
+
+1. **Nur lesen:** in „Einstellungen“ `repo`, `zweig` und, falls nötig, `forgejoUrl` auf das neue Repo stellen, `format` passend
+   wählen und `schreiben` auf `aus`. Der Zugang `Forgejo wissen-sync` braucht ein Token für das neue Repo. Einen Lauf abwarten und
+   die Liste prüfen. Gibt es im neuen Repo noch keinen Ordner `ideen/`, bricht der Lauf ab, ohne etwas zu ändern.
+2. **Schreiben über den Branch:** `schreiben` auf `branch` und `schreibBranch` auf den Namen, den der Prüfworkflow im Repo erwartet.
+   Das Token in `Forgejo wissen-sync` braucht jetzt Schreibrecht und muss diesen Branch anlegen dürfen (Branch-Schutz im Repo
+   prüfen); ein Token nur zum Lesen aus Stufe 1 ersetzen. Mit einer Entscheidung ausprobieren, dass der Prüfworkflow den Branch
+   übernimmt und löscht.
+
+**Ideen des alten Repos, die es im neuen nicht gibt, verschwinden schon in Stufe 1 aus der Liste.** Ihre Zeilen werden als gelöscht
+markiert, nicht gelöscht; die Dateien im alten Repo bleiben. Dateien mit demselben Pfad oder derselben `cockpit_id` bleiben dieselbe
+Idee, **auch mit ihrer alten Entscheidung:** passt der Status im neuen Repo dazu, trägt der Agent sie in Stufe 2 in die Datei ein,
+sonst meldet er schon in Stufe 1 einen Konflikt. Vor dem Umzug deshalb die Pfade unter `ideen/` in beiden Repos vergleichen; steht
+hinter einem gleichen Pfad eine andere Idee, die Entscheidung im Cockpit zurücknehmen und einen Lauf abwarten. Jede andere Datei
+mit `status: open` gilt als neue Idee und löst eine Meldung aus.
 
 ## Von 0.3.0 auf 0.4.0
 
+Sie können dabei gleich 0.5.0 installieren: überall, wo hier `0.4.0` als Version steht, `0.5.0` nehmen, danach die Vorlage tauschen
+wie unter [„Von 0.4.0 auf 0.5.0“](#von-040-auf-050), Schritte 3 bis 8.
+
 Neu in 0.4.0 ist nur die Einstellung „Domain des Ticketsystems“; Ideen, Entscheidungen und Aufträge bleiben unverändert, ebenso das Passwort
-der Datenbankrolle und das bisherige Token. **Die n8n-Vorlage ist dieselbe wie in 0.3.0: Sie importieren nichts neu.** Zuerst
+der Datenbankrolle und das bisherige Token. **Sie müssen nichts neu importieren:** die n8n-Vorlage aus 0.3.0 läuft weiter. Zuerst
 muss das Cockpit auf 2.10.0 oder neuer sein.
 
 1. **Sicherung der Datenbank** anlegen
@@ -192,11 +240,11 @@ einsetzen); in n8n wird nur der Workflow getauscht. `<postgres-dienst>` steht f�
    docker exec <postgres-container> rm /tmp/installer.sql
    rm installer.sql
    ```
-5. Version 0.4.0 installieren wie oben unter „Installieren“. Bis zum ersten Lauf der neuen Vorlage zeigt die Liste den Stand aus
+5. Version 0.5.0 installieren wie oben unter „Installieren“. Bis zum ersten Lauf der neuen Vorlage zeigt die Liste den Stand aus
    dem Repo und keine Ticket-Links. Der Agent bekommt von der API nur die 500 jüngsten geltenden Entscheidungen und die 500
    jüngsten erledigten Aufträge: ältere Entscheidungen und Ticket-Links, die die alten Views zeigten, kommen nicht mit.
 6. Unter Verwaltung → Module → Einrichten die „Domain des Ticketsystems“ prüfen und die Vorlage herunterladen. In n8n neu
-   importieren, im Knoten „Einstellungen“ die Werte des alten Workflows eintragen und **an jedem Knoten den Zugang prüfen** (Tabelle unter „Einrichten in n8n“; neu ist „Rückmeldung speichern“). Ein Lauf von Hand,
+   importieren, im Knoten „Einstellungen“ die Werte des alten Workflows eintragen und **an jedem Knoten den Zugang prüfen** (Tabelle unter „Einrichten in n8n“; neu sind „Schreib-Branch lesen“, „Rückmeldung speichern“, „Meldungen lesen“ und „Ergebnis festhalten“). Ein Lauf von Hand,
    dann aktivieren und den alten Workflow entfernen. Nie beide gleichzeitig aktiv. `agent-zugang` ist nicht nötig (es ersetzte
    das Passwort). **Die Einstellungen des Workflows gehen beim Import verloren:** den Error-Workflow (Workflow → Settings,
    siehe „Fehlgeschlagene Ausführungen melden lassen“) und, falls gesetzt, das Timeout vom alten Workflow übernehmen.
@@ -237,20 +285,22 @@ einsetzen); in n8n wird nur der Workflow getauscht. `<postgres-dienst>` steht f�
 Der Agent ist ein n8n-Workflow: `vorlagen/wissen-sync.n8n.json`. Er läuft **alle 5 Minuten** und auf Anstoß über den
 Webhook **„Jetzt abgleichen“**. Ein Lauf:
 
-1. liest den Ordner `ideen/` im Repo und jede Datei darin (Forgejo-API),
+1. liest den Ordner `ideen/` im Repo und jede Datei darin (Forgejo-API), im Schreibweg `branch` davor, ob der Branch noch steht,
 2. liest `wissen.idee` (Stand des letzten Abgleichs), die offenen Erfassungen, die geltenden Entscheidungen und die
    erledigten Aufträge (`GET /intern/vorgaenge/auftraege?von=wissen`, Agenten-API),
 3. plant im Code-Knoten „Plan“ (`planen` aus `vorlagen/abgleich.js`), was zu tun ist,
 4. trägt zuerst Entscheidungen und Ticket-Links in `wissen.idee` ein (Knoten „Rückmeldung speichern“, siehe
    „Entscheidungen und Ticket-Links“),
-5. führt je Idee aus: Commit ins Repo → Zeile in `wissen.idee` → Erfassung quittieren → Ereignisse. Scheitert der Commit
-   (etwa weil jemand die Datei gerade geändert hat), endet es für diese Idee dort; der nächste Lauf plant neu.
+5. führt je Idee aus: Commit ins Repo → Zeile in `wissen.idee`, zusammen mit ihren Meldungen → Erfassung quittieren. Scheitert der Commit
+   (etwa weil jemand die Datei gerade geändert hat), endet es für diese Idee dort; der nächste Lauf plant neu. Über einen
+   Branch oder ganz ohne Schreiben läuft es anders, siehe „Schreibweg“,
+6. sendet zum Schluss alle Meldungen, die das Cockpit noch nicht angenommen hat (siehe „Meldungen“).
 
 Was wohin geht:
 
 | Im Cockpit / Repo | Der Agent tut |
 | --- | --- |
-| neue Erfassung | Datei `ideen/<slug des Titels>.md` mit `status: open`, `cockpit_id`, `cockpit_erfassung`; Zeile mit Ersteller (`von.id`); Quittung; Ereignis „Neue Idee“ |
+| neue Erfassung | Datei `ideen/<slug des Titels>.md` mit `status: open` (im Format `standard` mit `cockpit_id`, `cockpit_erfassung`); Zeile mit Ersteller (`von.id`); Quittung; Ereignis „Neue Idee“ |
 | neue Datei im Repo | Zeile; Ereignis „Neue Idee“, wenn ihr Status `open` ist (eine Datei mit `planned` oder `done` wartet auf nichts). **Erster Lauf** (`wissen.idee` ganz leer, etwa beim Anbinden eines bestehenden Repos): keine Ereignisse für Repo-Dateien, Erfassungen melden weiter |
 | neue Datei am Pfad einer gelöschten Idee | eine neue Idee mit eigener Kennung (`<slug>-2` …), ohne die Entscheidungen der alten. Nur mit der `cockpit_id` der alten Idee im Frontmatter wird die alte Zeile wiederbelebt |
 | Entscheidung im Cockpit | `status` und `updated` in der Datei, Eintrag im Abschnitt `## Verlauf` mit Zeitpunkt, Wert, Person und Begründung als Zitat; bei „Nicht ausgereift“ Ereignis an den Ersteller, wenn die Idee aus einer Erfassung stammt |
@@ -259,8 +309,27 @@ Was wohin geht:
 | Statuswechsel oder Text im Repo | nur die Zeile in `wissen.idee`; das Cockpit selbst schreibt der Agent nie |
 | Datei im Repo gelöscht | Zeile markiert (`geloescht_am`, `geloescht_von = wissen-sync`), nie gelöscht |
 
-Status im Repo englisch, im Cockpit deutsch: `open` ↔ offen, `planned` ↔ geplant, `immature` ↔ nicht ausgereift, `rejected`
-↔ verworfen, `done` ↔ erledigt. Unbekannte Werte gelten als offen. Commits tragen den Autor `wissen-sync` und die Nachricht
+Status im Repo englisch, im Cockpit deutsch. Gelesen wird in beiden Formaten dasselbe, geschrieben je Format (Einstellung
+`format` im Knoten „Einstellungen“; fehlt sie oder ist sie leer, gilt `standard`, bei einem anderen Wert bricht der Lauf ab):
+
+| Cockpit | gelesen aus | `standard` schreibt | `wissensbasis` schreibt |
+| --- | --- | --- | --- |
+| offen | `open` | `open` | `open` |
+| geplant | `planned`, `active` | `planned` | `planned` |
+| nicht ausgereift | `immature`, `draft` | `immature` | `draft` |
+| verworfen | `rejected`, `dropped` | `rejected` | `dropped` |
+| erledigt | `done`, `superseded`, `archived` | nie | nie |
+
+Im Format `wissensbasis` bekommt eine neue Datei genau `title`, `type`, `status`, `area: unsortiert`, `summary`, `tags` (der
+gewählte Bereich; bei „Sonstiges“ entfällt das Feld), `created`, `updated` und `source: "cockpit:erfassung-<nr>"`, also weder
+`cockpit_id` noch `cockpit_erfassung`; umbenannt ist sie damit für das Cockpit eine neue Idee. Eine schon geschriebene
+Erfassung erkennt der Agent in beiden Formaten an `cockpit_erfassung` oder `source`.
+
+In vorhandenen Dateien ändert der Agent nur die Zeilen `status`, `updated` und `tickets` und den Abschnitt `## Verlauf`. `updated` ist
+der heutige Tag (UTC), aber nie früher als `created` oder das bisherige `updated`. Ist die Schreibweise nicht eindeutig
+(etwa ein doppeltes Feld oder `"status":`), bleibt die Datei unangetastet; der Lauf nennt sie als Hinweis, und die
+Entscheidung gilt weiter im Cockpit. Von einer Beschreibung über 10.000 Zeichen zeigt das Cockpit den
+Anfang, von einem Verlauf darüber das Ende. Unbekannte Werte gelten als offen. Commits tragen den Autor `wissen-sync` und die Nachricht
 `wissen(ideen): <betreff>` mit Absatz `Warum: …`.
 
 **Woran der Agent eine übernommene Entscheidung erkennt:** am **letzten** Eintrag `- <Zeitpunkt> · Entscheidung: <wert> ·
@@ -269,6 +338,85 @@ steht er auf 10.000 Zeichen gekappt). Nennt er die geltende Entscheidung nicht, 
 Liefert die API die Höchstzahl von 500 Entscheidungen, nimmt der Agent keine Rücknahme ohne Ersatz an (eine fehlende kann
 dann auch nur aus der Liste gefallen sein). Diesen Eintrag nicht von Hand ändern; Text von Menschen (Beschreibung, Begründung) kann ihn nicht
 vortäuschen, weil der Agent solche Zeilen maskiert (`\`) bzw. als eingerücktes Zitat (`  > `) schreibt.
+
+### Schreibweg
+
+Drei Werte im Knoten „Einstellungen“ legen fest, ob, wohin und in welcher Form der Agent ins Repo schreibt:
+
+| Einstellung | Vorgabe | Bedeutung |
+| --- | --- | --- |
+| `schreiben` | `direkt` | `direkt`, `branch` oder `aus`, siehe unten. Bei jedem anderen Wert bricht der Lauf ab, ohne etwas zu schreiben |
+| `schreibBranch` | `chat/cockpit-ideen` | Name des Branches im Weg `branch`; nicht der Hauptzweig (`zweig`). Buchstaben ohne Umlaute, Ziffern und `._/-`, höchstens 100 Zeichen; bei einem ungültigen Namen bricht der Lauf ab, ohne etwas zu schreiben |
+| `format` | `standard` | Statuswörter und Felder neuer Dateien: `standard` oder `wissensbasis` (oben) |
+
+| Weg | Was geschieht | Wann er passt |
+| --- | --- | --- |
+| `direkt` | je Idee ein Commit auf `zweig` | der Hauptzweig ist nicht geschützt, und niemand prüft Änderungen vorher |
+| `branch` | alle Änderungen eines Laufs in einem Commit auf dem neuen Branch `schreibBranch` | der Hauptzweig ist geschützt, und ein eigener Workflow im Repo prüft den Branch, übernimmt ihn und **löscht ihn danach** |
+| `aus` | kein Commit, neue Erfassungen bleiben unquittiert unter „Erfasst, wird übernommen“ | zum Anbinden und Ausprobieren, oder um das Schreiben sofort anzuhalten |
+
+In jedem Weg kommen Entscheidungen und Ticket-Links in die Liste, Änderungen aus dem Repo in die Zeilen, und Konflikte werden
+gemeldet. Eine Erfassung, deren Datei schon auf dem Hauptzweig liegt, wird immer quittiert.
+
+**Im Weg `branch`:**
+
+- Den Prüfworkflow bringt das Modul nicht mit. Ohne einen, der den Branch übernimmt und löscht, bleibt es beim ersten Commit.
+- Zeile, Quittung und die Meldungen „Neue Idee“ und „Idee zur Überarbeitung zurück“ folgen erst, wenn der Agent die Datei auf dem
+  Hauptzweig sieht, also ein bis zwei Läufe später als im direkten Weg. Eine Entscheidung gilt im Cockpit trotzdem sofort.
+- Es gibt höchstens einen Branch. Solange er steht, schreibt der Agent nichts ins Repo; was inzwischen dazukommt, folgt danach.
+  Wurde eine Entscheidung auf dem Branch zurückgenommen oder ersetzt, trägt der Agent den letzten Stand nach.
+- **Der Branch wurde abgelehnt** (er steht noch, der Prüfworkflow ist rot): den Grund im Prüfworkflow lesen und beheben, dann
+  **den Branch löschen**. Der nächste Lauf schreibt alles neu, das noch aussteht. Verloren geht nichts; bis dahin warten
+  auch die übrigen Änderungen. Liegt es an einem Text aus dem Cockpit, zuerst
+  [diesen zurückziehen](#ein-text-aus-dem-cockpit-wird-abgelehnt), sonst schreibt der Agent ihn wieder. Liegt es an derselben
+  Datei, die jemand auf dem Hauptzweig geändert hat, gilt nach dem Löschen die normale Regel unter „Konflikte“.
+- **Steht der Branch länger als 30 Minuten** (gemessen an seinem letzten Commit), meldet der Agent „Ideen konnten nicht gespeichert
+  werden“ an alle, die das Modul sehen, einmal je Stand des Branches. Meist ist er abgelehnt, oder der Prüfworkflow läuft nicht.
+- **Ändert jemand eine Datei von Hand, während ihre Entscheidung auf dem Branch wartet,** meldet der Agent den Konflikt sofort, auch
+  wenn der Prüfworkflow beides danach sauber zusammenführt. In dem Fall ist nichts zu tun: der nächste Lauf übernimmt die
+  Datei und leert `konflikt`.
+- **Vor einem Wechsel zu `direkt`** warten, bis der Branch weg ist und ein Lauf danach durch ist. Sonst schreibt der Agent dieselbe
+  Änderung ein zweites Mal, und der Branch lässt sich nicht mehr übernehmen. `aus` geht jederzeit; ein stehender Branch wird davon
+  nicht angehalten.
+
+**Fehler beim Schreiben:** Antwortet Forgejo mit 409 oder 422 (Datei inzwischen geändert, Datei oder Branch gibt es schon), endet
+der Lauf grün, und der nächste plant neu. Bei jeder anderen Antwort als 201 läuft der übrige Abgleich durch, danach endet der Lauf
+in „Schreiben gestört“ mit dem Status:
+
+| Status | Meist |
+| --- | --- |
+| 401 | Token in `Forgejo wissen-sync` ungültig oder abgelaufen |
+| 403 | kein Schreibrecht, Hauptzweig geschützt, oder ein Hook auf dem Server lehnt den Inhalt ab (etwa etwas, das wie ein Geheimnis aussieht): [Text zurückziehen](#ein-text-aus-dem-cockpit-wird-abgelehnt) |
+| 404 | `repo` oder `zweig` falsch, oder das Token sieht das Repo nicht |
+| 500, keine Antwort | Forgejo gestört |
+
+Im direkten Weg schickt der Agent die Commits mit zwei Sekunden Abstand. Braucht Forgejo für einen länger, können sich selten zwei
+überschneiden: der Lauf endet rot (403 oder 500), der nächste holt das Fehlende nach.
+
+Scheitert im selben Lauf auch „Idee speichern“, endet er schon in „Speichern gestört“, und der Status des Schreibens fehlt in der
+Meldung. Er steht dann nur in der Ausgabe von „Forgejo schreiben“.
+
+Den genauen Grund zeigt die Ausgabe des Knotens „Forgejo schreiben“ in der Ausführung. Lässt sich im Weg `branch` nicht klären, ob
+der Branch noch steht (Antwort weder 200 noch 404), endet der Lauf mit „Branch lesen (HTTP …)“, bevor er etwas schreibt.
+
+### Ein Text aus dem Cockpit wird abgelehnt
+
+Titel und Beschreibung einer Erfassung und die Begründung einer Entscheidung schreibt der Agent, wie sie im Cockpit stehen. Lehnt
+der Prüfworkflow oder ein Hook auf dem Server so einen Text ab (Formatprüfung, Geheimnisprüfung), hilft Löschen des Branches allein
+nicht: der nächste Lauf schreibt denselben Text wieder. In dieser Reihenfolge:
+
+1. **Den Text im Cockpit zurückziehen.** Eine Entscheidung nimmt jemand mit dem Recht „Über Ideen entscheiden“ auf der Detailseite
+   der Idee zurück (**Zurücknehmen**). Eine Erfassung lässt sich nicht ändern; der Betriebs-Admin verwirft sie auf der Modulseite
+   (**Verwerfen** im Kasten „Offene Erfassungen anderer“, bei einer eigenen unter „Erfasst, wird übernommen“).
+2. **Den Branch löschen**, falls einer steht. Bei 403 gibt es keinen.
+3. **Neu entscheiden oder neu erfassen**, ohne die beanstandete Stelle.
+
+Im Weg `branch` wartet bis dahin auch alles andere, weil ein Lauf alle Änderungen zusammen schreibt; im Weg `direkt` nur die
+betroffene Idee. War der Text ein echtes Geheimnis, ersetzen Sie es: im Cockpit bleibt er gespeichert, auch zurückgenommen oder
+verworfen.
+
+**Bei 403 kommt im Cockpit keine Meldung**, der Lauf endet nur in n8n rot. Richten Sie deshalb dort einen Error-Workflow ein (unten,
+„Fehlgeschlagene Ausführungen melden lassen“).
 
 ### Entscheidungen und Ticket-Links
 
@@ -294,13 +442,18 @@ vortäuschen, weil der Agent solche Zeilen maskiert (`\`) bzw. als eingerücktes
 
 ### Ticketschlüssel
 
-Der Agent ergänzt `tickets: [<schluessel>]` und ändert sonst nichts (auch nicht `status`, `updated` oder den Verlauf).
+**Aus der Datei ins Cockpit:** Was unter `tickets` im Frontmatter steht, zeigt die Detailseite unter „Tickets im Repo“
+(`wissen.idee.tickets`), durch Komma getrennt; gelesen werden eine Liste, eine Blockliste und ein einzelner Wert. Nur was wie ein
+Jira-Schlüssel aussieht, erscheint; bei mehr als 500 Zeichen endet die Anzeige mit `…`. Es ist Text, kein Link: der Link des im
+Cockpit erzeugten Tickets steht unter „Ticket“. Ändert jemand nur `tickets`, bleibt „Zuletzt geändert“, und die Idee wird nicht
+wieder zur Aufgabe. Nach dem Update füllt der erste Lauf der neuen Vorlage die Spalte für alle Ideen, ohne Meldung.
+
+**Aus dem Cockpit in die Datei:** Der Agent ergänzt `tickets: [<schluessel>]` und ändert sonst nichts (auch nicht `status`, `updated` oder den Verlauf).
 
 - Vorhandene Einträge bleiben. Eine Liste in eckigen Klammern und eine Blockliste werden verlängert; ein einzelner Wert oder
   eine Aufzählung mit Kommas wird zur Liste. Steht der Schlüssel schon dort, passiert nichts.
 - Jede andere Zeile der Datei bleibt Byte für Byte stehen, auch die Zeilenenden.
-- Das Eintragen setzt „Zuletzt geändert“ der Idee im Cockpit neu. Erledigte (und verworfene) Ideen bleiben dadurch länger
-  in der Liste: die 90 Tage beginnen von vorn.
+- Das Eintragen lässt „Zuletzt geändert“ der Idee im Cockpit stehen.
 - Im Zweifel schreibt er nichts: etwa bei einer Liste in eckigen Klammern über mehrere Zeilen, verschachtelten Einträgen,
   `tickets :` oder `"tickets":`, Leerzeichen hinter einer `---`-Zeile oder einem Frontmatter ohne schließende Zeile. Der
   Schlüssel fehlt dann im Repo, bis jemand die Datei vereinfacht; der Link im Cockpit ist davon unberührt. „Plan“ gibt je
@@ -311,15 +464,41 @@ Der Agent ergänzt `tickets: [<schluessel>]` und ändert sonst nichts (auch nich
 - Wer den Schlüssel im Repo entfernt, bekommt ihn mit dem nächsten Abgleich zurück: der Auftrag steht weiter im Cockpit.
 - Die API liefert die jüngsten 500 erledigten Aufträge.
 
-**Schema ohne Fachmigration 0003** (neue Vorlage vor der Installation): Der Lauf endet am Knoten „Ideen lesen“ mit
-`column "entscheidung" does not exist`, ohne etwas zu schreiben. Die Vorlage von 0.2.1 läuft auch gegen das neue Schema
-fehlerfrei, trägt aber weder Entscheidungen noch Links ein.
+### Meldungen
+
+Jede Meldung steht in `wissen.meldung`, bevor sie gesendet wird: die zu einer Idee entsteht in derselben Anweisung wie ihre Zeile,
+und derselbe `schluessel` (etwa `idee-neu:<id>`) entsteht nie zweimal. Gesendet wird nach dem Speichern, höchstens 100 je Lauf.
+
+- **Nimmt das Cockpit sie nicht an,** versucht es jeder weitere Lauf erneut, auch wenn sich sonst nichts geändert hat. Nach dem
+  10. Versuch bleibt sie liegen (bei einem Lauf alle 5 Minuten nach knapp einer Stunde); „Ereignisse aufteilen“ nennt sie in
+  jedem Lauf als Hinweis (`console.log`).
+- **401 und 403 zählen nicht als Versuch:** da stimmt das Token nicht. Der übrige Abgleich läuft durch, danach endet der Lauf in
+  „Melden gestört“ mit dem Status. Den Zugang `Cockpit wissen-sync` prüfen; mit einem gültigen Token gehen die Meldungen im
+  nächsten Lauf hinaus. Endet der Lauf schon in einer anderen Störung, steht die Antwort nur in der Ausgabe von „Ereignis senden“.
+- **Selten kommt eine doppelt an:** geht die Antwort des Cockpits verloren, oder laufen zwei Ausführungen gleichzeitig, sendet der
+  Agent sie noch einmal. Das Cockpit erkennt Wiederholungen nicht.
+- Gesendete Zeilen bleiben stehen; löschen lässt die Tabelle nicht zu.
+
+Was noch offen ist, und eine liegengebliebene noch einmal senden (als Superuser; der nächste Lauf nimmt sie wieder auf):
+
+```sql
+SELECT id, schluessel, angelegt_am, versuche FROM wissen.meldung WHERE gesendet_am IS NULL;
+UPDATE wissen.meldung SET versuche = 0 WHERE id = <id>;
+```
+
+### Störungen
+
+**Vorlage neuer als das Schema** (importiert, bevor das Modul aktualisiert ist): Der Lauf endet am Knoten „Ideen lesen“ mit
+`column … does not exist`, ohne etwas zu schreiben. Umgekehrt läuft eine ältere Vorlage gegen ein neueres Schema fehlerfrei weiter,
+nur ohne das Neue: die von 0.2.1 trägt weder Entscheidungen noch Links ein, die von 0.4.0 keine „Tickets im Repo“, und
+sie sendet jede Meldung nur einmal.
 
 **Aufträge nicht lesbar** (Cockpit antwortet nicht oder lehnt ab): Der übrige Abgleich läuft durch, danach endet der Lauf in
 n8n als Fehler („wissen-sync gestört: Aufträge lesen (HTTP …)“). Der nächste Lauf holt das Eintragen nach. **Datenbank beim
 Speichern weg oder ohne Recht:** Der Lauf endet als Fehler, für die betroffenen Ideen ohne Quittung und Meldung. Die Daten
-bleiben heil: Der nächste Lauf holt Zeile, Quittung und die Meldung „Neue Idee“ nach. Nur „Idee zur Überarbeitung zurück“
-entfällt, wenn die Datei da schon ins Repo geschrieben war.
+bleiben heil: Der nächste Lauf holt Zeile, Quittung und Meldung nach. Die Meldungen der übrigen Ideen gehen trotzdem hinaus,
+spätestens im nächsten Lauf. **Schreiben ins Repo abgelehnt:** siehe
+„Schreibweg“.
 
 **Fehlgeschlagene Ausführungen melden lassen:** Die Störungen oben stehen nur in n8n. Richten Sie dort einen Error-Workflow
 ein (Workflow → Settings → Error workflow), der fehlgeschlagene Ausführungen meldet.
@@ -330,7 +509,7 @@ ein (Workflow → Settings → Error workflow), der fehlgeschlagene Ausführunge
 
    | Name | Typ | Inhalt |
    | --- | --- | --- |
-   | `Forgejo wissen-sync` | Header Auth | Name `Authorization`, Wert `token <Forgejo-Token>`. Token nur für das Ideen-Repo, Recht „repository: read and write“ |
+   | `Forgejo wissen-sync` | Header Auth | Name `Authorization`, Wert `token <Forgejo-Token>`. Token nur für das Ideen-Repo, Recht „repository: read and write“ (für `schreiben: aus` genügt „read“) |
    | `Cockpit wissen-sync` | Header Auth | Name `Authorization`, Wert `Bearer <cpk_…>`: das Token aus „Token erzeugen“ (oben, „Einrichten im Cockpit“) |
    | `Cockpit DB wissen-sync` | Postgres | die Rolle `wissen_agent` mit dem Passwort aus `agent-zugang` (oben), Datenbank des Cockpits |
    | `Webhook wissen-sync` | Header Auth | ein selbst gewählter Kopf, etwa Name `X-Wissen-Sync`, Wert ein langes Zufallswort; schützt „Jetzt abgleichen“ |
@@ -339,26 +518,28 @@ ein (Workflow → Settings → Error workflow), der fehlgeschlagene Ausführunge
    `vorlagen/wissen-sync.n8n.json`).
    **Danach jeden Knoten mit Zugang öffnen und prüfen, dass einer ausgewählt ist.** n8n ordnet die Zugänge beim Import nicht immer über den Namen
    zu, und gerade bei den HTTP-Knoten fehlt dann oft das Warnzeichen (beobachtet: Postgres und Webhook
-   zugeordnet, die sieben HTTP-Knoten leer). Ohne Zugang endet der Lauf ohne klare Meldung.
+   zugeordnet, die HTTP-Knoten leer). Ohne Zugang endet der Lauf ohne klare Meldung.
 
    | Knoten | Zugang |
    | --- | --- |
-   | „Forgejo Ordner lesen“, „Datei lesen“, „Forgejo schreiben“ | `Forgejo wissen-sync` |
+   | „Schreib-Branch lesen“, „Forgejo Ordner lesen“, „Datei lesen“, „Forgejo schreiben“ | `Forgejo wissen-sync` |
    | „Erfassungen lesen“, „Entscheidungen lesen“, „Aufträge lesen“, „Quittieren“, „Ereignis senden“ | `Cockpit wissen-sync` |
-   | „Ideen lesen“, „Rückmeldung speichern“, „Idee speichern“ | `Cockpit DB wissen-sync` |
+   | „Ideen lesen“, „Rückmeldung speichern“, „Idee speichern“, „Meldungen lesen“, „Ergebnis festhalten“ | `Cockpit DB wissen-sync` |
    | „Jetzt abgleichen“ | `Webhook wissen-sync` |
 
    Wird die Vorlage ein zweites Mal in dieselbe
    n8n-Instanz importiert (zweites Repo), im Knoten „Jetzt abgleichen“ Pfad (`wissen-sync-jetzt`) und Webhook-ID ändern —
    beide müssen je Instanz eindeutig sein.
 3. **Knoten „Einstellungen“** ausfüllen: `forgejoUrl` (ohne `/` am Ende), `repo` als `owner/name`, `zweig`, `cockpitUrl`
-   (Domain der Instanz oder `http://cockpit:3000` im selben Docker-Netz), `autorEmail` für die Commits.
+   (Domain der Instanz oder `http://cockpit:3000` im selben Docker-Netz), `autorEmail` für die Commits. `schreiben`, `schreibBranch` und `format` erklärt „Schreibweg“;
+   die Vorgaben schreiben direkt auf `zweig`.
 4. **Erster Lauf von Hand**, noch nicht aktivieren: unten „Execute workflow“ und als Auslöser „Alle 5 Minuten“ wählen.
    Nicht das Play-Symbol an einem einzelnen Knoten: das führt nur diesen Knoten aus, und ohne Aufruf wartet „Jetzt
    abgleichen“ nur auf den Webhook. Prüfen: jede Datei aus `ideen/` steht in
    `wissen.idee` (`SELECT id, pfad, status FROM wissen.idee`) und in der Liste im Cockpit; offene Erfassungen sind Dateien
    geworden und aus dem Kasten „Erfasst, wird übernommen“ verschwunden. Ein zweiter Lauf von Hand tut nichts mehr (keine
-   Commits, keine Ereignisse) — das ist der Normalfall.
+   Commits, keine Meldungen) — das ist der Normalfall. Im Weg `branch` werden aus Erfassungen erst Dateien, wenn der Branch
+   übernommen ist; der Lauf danach quittiert sie.
 5. **Aktivieren.** Anstoßen von außen:
    `curl -X POST -H "X-Wissen-Sync: <Wert>" https://<n8n>/webhook/wissen-sync-jetzt`.
 
@@ -371,6 +552,13 @@ Der Agent merkt sich je Datei den Blob-SHA des letzten Abgleichs (`wissen.idee.b
 seitdem geändert und wartet im Cockpit eine Entscheidung, die noch nicht im Verlauf steht,** schreibt er weder Repo noch
 Zeile, meldet einmal „Konflikt im Abgleich der Ideen“ (Glocke, Titel der Idee) und merkt sich den gemeldeten Stand in
 `wissen.idee.konflikt`. Jeder weitere Lauf prüft erneut, meldet denselben Konflikt aber nicht noch einmal.
+Auch später nicht: löst sich ein Konflikt auf und kehrt mit genau derselben Datei und derselben Entscheidung zurück, steht er in
+`konflikt`, in der Glocke aber nicht noch einmal.
+
+**Nur `tickets` geändert** (auch zusammen mit `updated`) ist kein Konflikt: ein Lauf übernimmt die Tickets, der nächste schreibt die
+Entscheidung. Das gilt auch, wenn zugleich ein Feld geändert wurde, das das Cockpit nicht zeigt (etwa `tags`). Neben einem schon
+gemeldeten Konflikt ändern sie nichts und melden nichts. Der löst sich aber auch nicht von selbst, wenn nur noch neu eingetragene
+Tickets übrig sind: dann den `status` in der Datei angleichen (unten, „Auflösen“).
 
 **Provozieren (Probelauf):** eine Idee im Cockpit verwerfen (mit Begründung), **bevor** der nächste Lauf kommt die Datei im Repo
 ändern (etwa die Beschreibung), dann „Jetzt abgleichen“. Erwartet: kein Commit, Meldung in der Glocke, `konflikt` gesetzt,
@@ -378,8 +566,7 @@ Repo und Entscheidung unverändert.
 
 **Auflösen** — eins davon:
 
-- **Im Repo angleichen:** in der Datei `status` auf den entschiedenen Wert setzen (`rejected` für verworfen, `planned`,
-  `immature`). Der nächste Lauf übernimmt die Änderung, der übernächste hängt den Verlaufseintrag mit Begründung an.
+- **Im Repo angleichen:** in der Datei `status` auf den entschiedenen Wert setzen (Wörter siehe die Tabelle oben). Der nächste Lauf übernimmt die Änderung, der übernächste hängt den Verlaufseintrag mit Begründung an.
 - **Änderung zurücknehmen:** die Datei auf den Stand des letzten Abgleichs zurücksetzen (`git revert`); dann schreibt der
   Agent die Entscheidung wie gewohnt.
 - **Entscheidung zurücknehmen** im Cockpit, wenn die Änderung im Repo gilt; der Agent übernimmt dann die Datei.
@@ -398,8 +585,8 @@ Forgejo ihn wegen des SHA ab — auch dann wird nichts überschrieben.
 - Eine Datei **ohne** `cockpit_id`, die umbenannt wird, ist für das Cockpit eine neue Idee; die alte Zeile wird als gelöscht
   markiert. Mit `cockpit_id` bleibt sie dieselbe.
 - Verwirft ein Betriebs-Admin eine Erfassung genau zwischen Lesen und Quittieren, steht die Datei schon im Repo; sie ist dann
-  eine normale Idee und kann im Repo gelöscht werden.
-- Ereignisse sind Hinweise: scheitert das Senden, wiederholt der Agent es nicht (die Zeile ist schon geschrieben).
+  eine normale Idee und kann im Repo gelöscht werden. Im Weg `branch` reicht dieses Zeitfenster vom Commit bis zum Lauf nach
+  der Übernahme.
 - Je Lauf eine Anfrage je Datei an Forgejo; für einige hundert Ideen reicht der 5-Minuten-Takt.
 
 ## Kennungen und Pfade

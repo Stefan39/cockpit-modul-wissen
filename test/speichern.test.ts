@@ -1,6 +1,6 @@
 /**
  * Die SQL der n8n-Vorlage gegen eine echte PostgreSQL: `ideen-lesen.sql` liefert, was `planen` erwartet, `idee-speichern.sql`
- * und `rueckmeldung-speichern.sql` schreiben, was `planen` plant, mit dem Zugang von `wissen_agent` am installierten Modul.
+ * und `rueckmeldung-speichern.sql` schreiben, was `planen` plant, `meldungen-lesen.sql` und `meldung-festhalten.sql` führen Buch über die Meldungen; alles mit dem Zugang von `wissen_agent` am installierten Modul.
  * Ein zweiter Lauf über die Datenbank hat nichts mehr zu tun.
  *
  * Läuft nur mit `TEST_DATABASE_URL` (Name endet auf `_test`).
@@ -9,8 +9,8 @@ import { readFileSync } from 'node:fs';
 import type pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { testDatenbankUrl } from '@stefan39/cockpit/testen/testdatenbank';
-import { blobSha, planen, upsertParameter } from '../vorlagen/abgleich.js';
-import type { Eingabe, IdeeZeile, Plan, RepoDatei, Rueckmeldung } from '../vorlagen/abgleich.js';
+import { blobSha, planen, textNachBase64, upsertParameter } from '../vorlagen/abgleich.js';
+import type { Eingabe, Meldung, IdeeZeile, Plan, RepoDatei, Rueckmeldung } from '../vorlagen/abgleich.js';
 import { ideenLeeren } from './hilfen.js';
 import { instanzAnlegen, type Instanz } from './instanz.js';
 import { paketLesen } from './paket.js';
@@ -18,6 +18,8 @@ import { paketLesen } from './paket.js';
 const LESEN = readFileSync('vorlagen/sql/ideen-lesen.sql', 'utf8');
 const SPEICHERN = readFileSync('vorlagen/sql/idee-speichern.sql', 'utf8');
 const MELDEN = readFileSync('vorlagen/sql/rueckmeldung-speichern.sql', 'utf8');
+const MELDUNGEN = readFileSync('vorlagen/sql/meldungen-lesen.sql', 'utf8');
+const FESTHALTEN = readFileSync('vorlagen/sql/meldung-festhalten.sql', 'utf8');
 
 describe.skipIf(!testDatenbankUrl)('SQL der Vorlage (echte Datenbank)', () => {
   let instanz: Instanz;
@@ -158,5 +160,81 @@ describe.skipIf(!testDatenbankUrl)('SQL der Vorlage (echte Datenbank)', () => {
     expect((await lesen())[0]).toMatchObject({ status: 'geplant', entscheidung: 'geplant', ticket_url: 'https://x.example/1' });
     expect(await speichern({ ...zeile, titel: 'B' })).toBe(1);
     expect(await zeit()).not.toEqual(vorher);
+  });
+
+  describe('Meldungen', () => {
+    const meldung = (schluessel: string): Meldung => ({ schluessel, rumpf: { schluessel: 'wissen.idee-neu', daten: { titel: 'Titel, mit Komma', idee: 'a' } } });
+    const zeile = (teil: Partial<IdeeZeile> = {}): IdeeZeile => ({
+      id: 'a', pfad: 'ideen/a.md', titel: 'A', beschreibung: null, bereich: null, status: 'offen', verlauf: null, erstellt_von_konto: null,
+      blob_sha: null, konflikt: null, geloescht_am: null, geloescht_von: null, ...teil,
+    });
+    const speichernMit = async (eintrag: object): Promise<unknown> => (await agent.query(SPEICHERN, [textNachBase64(JSON.stringify(eintrag))])).rows;
+    const offen = async (): Promise<{ offen: { id: number; rumpf: unknown }[]; liegengeblieben: string[] }> =>
+      (await agent.query<{ offen: { id: number; rumpf: unknown }[]; liegengeblieben: string[] }>(MELDUNGEN)).rows[0] ?? { offen: [], liegengeblieben: [] };
+    const festhalten = async (id: number, status: number): Promise<unknown> => (await agent.query(FESTHALTEN, [String(id), String(status)])).rows;
+    const stand = async (): Promise<unknown[]> => (await pool.query('SELECT schluessel, gesendet_am IS NOT NULL AS gesendet, versuche FROM wissen.meldung ORDER BY id')).rows;
+
+    it('entsteht mit der Idee in einer Anweisung: scheitert die Zeile, gibt es auch keine Meldung', async () => {
+      await expect(speichernMit({ ...zeile({ status: 'quatsch' }), meldungen: [meldung('idee-neu:a')] })).rejects.toThrow(/idee_status_bekannt/);
+      expect(await stand()).toEqual([]);
+      expect(await speichernMit({ ...zeile(), meldungen: [meldung('idee-neu:a')] })).toEqual([{ geschrieben: 1 }]);
+      expect((await offen()).offen.map((m) => m.rumpf)).toEqual([meldung('').rumpf]);
+    });
+
+    it('derselbe Schlüssel entsteht nicht doppelt, auch nicht nach dem Senden', async () => {
+      await speichernMit({ ...zeile(), meldungen: [meldung('idee-neu:a'), meldung('idee-neu:a')] });
+      const [erste] = (await offen()).offen;
+      await festhalten(erste?.id ?? 0, 201);
+      expect(await speichernMit({ ...zeile({ titel: 'B' }), meldungen: [meldung('idee-neu:a')] })).toEqual([{ geschrieben: 1 }]);
+      expect(await stand()).toEqual([{ schluessel: 'idee-neu:a', gesendet: true, versuche: 0 }]);
+      expect((await offen()).offen).toEqual([]);
+    });
+
+    it('ohne Idee nur die Meldung, ohne beides nichts', async () => {
+      expect(await speichernMit({ meldungen: [meldung('speichern-haengt:c')] })).toEqual([{ geschrieben: 0 }]);
+      expect(await speichern(null)).toBe(0);
+      expect(await lesen()).toEqual([]);
+      expect(await stand()).toHaveLength(1);
+    });
+
+    it('nur 201 gilt als gesendet; 401 und 403 zählen nicht; nach 10 Versuchen bleibt sie liegen', async () => {
+      await speichernMit({ meldungen: [meldung('idee-neu:a')] });
+      const id = (await offen()).offen[0]?.id ?? 0;
+      for (const status of [401, 403]) expect(await festhalten(id, status)).toEqual([{ festgehalten: 0 }]);
+      for (const status of [500, 422, 429, 408, 404, 0, 200, 302, 503]) await festhalten(id, status);
+      expect(await stand()).toEqual([{ schluessel: 'idee-neu:a', gesendet: false, versuche: 9 }]);
+      expect(await offen()).toMatchObject({ offen: [{ id }], liegengeblieben: [] });
+      expect(await festhalten(id, 500)).toEqual([{ festgehalten: 1 }]);
+      expect(await offen()).toEqual({ offen: [], liegengeblieben: ['idee-neu:a'] });
+    });
+
+    it('liest höchstens 100, die mit den wenigsten Versuchen zuerst', async () => {
+      await pool.query("INSERT INTO wissen.meldung (schluessel, rumpf, versuche) SELECT 'idee-neu:' || i, jsonb_build_object('nr', i), CASE WHEN i <= 100 THEN 1 ELSE 0 END FROM generate_series(1, 120) i");
+      const nummern = (await offen()).offen.map((m) => (m.rumpf as { nr: number }).nr);
+      expect(nummern).toHaveLength(100);
+      expect(nummern.slice(0, 22)).toEqual([...Array.from({ length: 20 }, (_, i) => 101 + i), 1, 2]);
+    });
+  });
+
+  it('die Tickets aus der Datei werden gespeichert; eine still gefüllte Zeile wird nicht jünger', async () => {
+    const inhalt = '---\ntitle: A\ntickets: [ABC-1, ABC-2]\n---\n';
+    const repoDateien = [{ pfad: 'ideen/a.md', sha: blobSha(inhalt), inhalt }];
+    await ausfuehren(planen({ repoDateien, jetzt: '2026-12-16T10:00:00.000Z' }));
+    expect((await lesen())[0]?.tickets).toBe('ABC-1, ABC-2');
+    await pool.query("UPDATE wissen.idee SET tickets = NULL, aktualisiert_am = '2026-12-01T00:00:00Z'");
+    const vorher = await zeit();
+    const plan = planen({ repoDateien, ideen: await lesen(), jetzt: '2026-12-16T10:00:00.000Z' });
+    await ausfuehren(plan);
+    expect((await lesen())[0]?.tickets).toBe('ABC-1, ABC-2');
+    expect(await zeit()).toEqual(vorher);
+  });
+
+  it.each([[''], ['x']])('ein gekappter Verlauf lässt sich speichern, wo auch immer der Schnitt in die Emojis fällt (Ende %j)', async (ende) => {
+    const inhalt = `---\ntitle: A\n---\n\n## Verlauf\n\n- ${'😀'.repeat(6000)}${ende}`;
+    const start = { repoDateien: [{ pfad: 'ideen/a.md', sha: blobSha(inhalt), inhalt }], jetzt: '2026-12-16T10:00:00.000Z' };
+    await ausfuehren(planen(start));
+    const ideen = await lesen();
+    expect(ideen[0]?.verlauf).toMatch(ende === '' ? /^…(😀)+$/u : /^…(😀)+x$/u);
+    expect(planen({ ...start, ideen }).upserts).toEqual([]);
   });
 });

@@ -1,6 +1,6 @@
 /**
  * Führt die n8n-Vorlage so weit aus wie n8n selbst, soweit sie es nutzt: `executionOrder: v1` (Verzweigungen nacheinander,
- * die obere zuerst), Items mit Herkunft (`$('Knoten').item`), Code-, IF-, Set-, Postgres- und HTTP-Knoten.
+ * die obere zuerst, dann die linke), Items mit Herkunft (`$('Knoten').item`), Code-, IF-, Set-, Postgres- und HTTP-Knoten.
  * Postgres und HTTP stellt der Aufrufer. Kein Testfall.
  */
 export interface Antwort {
@@ -27,6 +27,19 @@ export interface Umgebung {
    * Eingabe-Items unverändert an Ausgang 0 weiter, sonst endet der Lauf.
    */
   readonly wirftGanz?: string | undefined;
+  /**
+   * Was der Postgres-Knoten je gescheitertem Item liefert. `mitItem` (Vorgabe, n8n 1.80 bis mindestens 2.1): `{ message, item,
+   * error }`; `nurError`: `{ error }`. n8n leitet nur Items mit allein `error` oder genau `error` und `message` an den Fehlerausgang.
+   */
+  readonly fehlerform?: Fehlerform | undefined;
+}
+
+export type Fehlerform = 'mitItem' | 'nurError';
+
+/** Woran n8n ein Item für den Fehlerausgang erkennt. */
+function istFehlerItem(json: Json): boolean {
+  const felder = Object.keys(json).sort().join();
+  return Boolean(json.error) && (felder === 'error' || felder === 'error,message');
 }
 
 interface Knoten {
@@ -156,15 +169,16 @@ export async function ausfuehren(workflow: Workflow, umgebung: Umgebung): Promis
       }
       const ergebnis: Item[] = [];
       const fehler: Item[] = [];
-      for (const item of eingabe) {
+      for (const [i, item] of eingabe.entries()) {
         const ersetzt = options.queryReplacement === undefined ? undefined : wert(options.queryReplacement, eingabe, item);
         try {
           const zeilen = await umgebung.sql(String(k.parameters.query), ersetzt === undefined ? [] : String(ersetzt).split(','));
           // Wie n8n: eine Anweisung ohne Zeilen liefert `{ success: true }`.
           ergebnis.push(...(zeilen.length === 0 ? [{ success: true }] : zeilen).map((zeile) => kind(item, k.name, zeile)));
         } catch (ursache) {
-          if (k.onError !== 'continueErrorOutput') throw ursache;
-          fehler.push(kind(item, k.name, { error: String(ursache) }));
+          if (!k.onError?.startsWith('continue')) throw ursache;
+          const json: Json = umgebung.fehlerform === 'nurError' ? { error: String(ursache) } : { message: String(ursache), item: i, error: { message: String(ursache) } };
+          (k.onError === 'continueErrorOutput' && istFehlerItem(json) ? fehler : ergebnis).push(kind(item, k.name, json));
         }
       }
       return [ergebnis, fehler];
@@ -189,7 +203,8 @@ export async function ausfuehren(workflow: Workflow, umgebung: Umgebung): Promis
     const ausgang = await knotenLauf(k, eingabe);
     ausgaben.set(name, ausgang.flat());
     const ziele = (workflow.connections[name]?.main ?? []).flatMap((verbindungen, i) => verbindungen.map((v) => ({ name: v.node, items: ausgang[i] ?? [] })));
-    ziele.sort((a, b) => (knoten.get(a.name)?.position[1] ?? 0) - (knoten.get(b.name)?.position[1] ?? 0));
+    const [x, y] = [0, 1].map((achse) => (n: string) => knoten.get(n)?.position[achse] ?? 0) as [(n: string) => number, (n: string) => number];
+    ziele.sort((a, b) => y(a.name) - y(b.name) || x(a.name) - x(b.name));
     for (const ziel of ziele) {
       if (ziel.items.length > 0) await weiter(ziel.name, ziel.items);
     }

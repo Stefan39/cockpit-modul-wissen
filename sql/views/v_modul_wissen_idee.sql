@@ -14,7 +14,7 @@
 -- **Fenster:** gelöschte Ideen nie; verworfene und erledigte 90 Tage nach `aktualisiert_am`, alles andere immer (die Liste
 -- zeigt höchstens 200 Zeilen).
 --
--- `ticket` ist der Link des erledigten Auftrags „Ticket erzeugen“, sonst leer.
+-- `ticket` ist der Link des erledigten Auftrags „Ticket erzeugen“, sonst leer; `tickets` sind die Schlüssel aus der Datei.
 CREATE VIEW wissen.v_modul_wissen_idee AS
 SELECT x.id,
        x.titel,
@@ -36,6 +36,7 @@ SELECT x.id,
        x.beschreibung,
        x.verlauf,
        x.ticket_url AS ticket,
+       x.tickets,
        x.pfad,
        x.erstellt_am
   FROM (
@@ -46,6 +47,7 @@ SELECT x.id,
               i.beschreibung,
               i.verlauf,
               i.ticket_url,
+              i.tickets,
               i.erstellt_am,
               CASE WHEN i.status = 'erledigt' THEN 'erledigt'
                    ELSE coalesce(i.entscheidung, i.status) END AS wirksam,

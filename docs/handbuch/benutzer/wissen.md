@@ -20,7 +20,7 @@ sich nach **Stand** und **Bereich** filtern: Werte wählen, **Filtern**; **Filte
 Verworfene und erledigte Ideen verschwinden 90 Tage nach ihrer letzten Änderung aus der Liste; im Repo bleiben sie. Hat eine
 Idee eine Entscheidung, steht neben ihr die Marke „Geplant · Vorname“ (oder das Wort der jeweiligen Entscheidung).
 
-Auf der Detailseite stehen Beschreibung, Verlauf aus dem Repo, die Datei im Repo und die Entscheidungen mit Person, Zeit und
+Auf der Detailseite stehen Beschreibung, Verlauf aus dem Repo, die Tickets und die Datei im Repo und die Entscheidungen mit Person, Zeit und
 Begründung, auch zurückgenommene. Beschreibung und Verlauf sind Text von außen: Links darin sind nicht anklickbar.
 
 **Nach einer Entscheidung** zeigt die Detailseite sie sofort, ebenso die Marke in der Liste und „Freigaben“. Stand und Farbe in
@@ -36,7 +36,8 @@ Mit dem Recht „Ideen erfassen“ steht über der Liste der Knopf **Idee erfass
 - **Bereich**: Produkt, Betrieb, Vertrieb, Technik oder Sonstiges.
 
 Nach dem Absenden steht die Idee unter „Erfasst, wird übernommen“. Sobald der Assistent sie ins Repo geschrieben hat, steht
-sie in der Liste mit dem Stand „Offen“, und der Kasten ist leer. Ändern oder löschen lässt sich eine Erfassung im Cockpit
+sie in der Liste mit dem Stand „Offen“, und der Kasten ist leer. Das dauert einige Minuten, etwas länger, wenn Ihr Betrieb
+Änderungen am Repo vorher prüfen lässt. Ändern oder löschen lässt sich eine Erfassung im Cockpit
 nicht; Änderungen an einer Idee macht man im Repo.
 
 ## Über eine Idee entscheiden
@@ -52,7 +53,7 @@ erledigt, hat eine Entscheidung keine Wirkung: erledigt geht vor, die Datei wird
 - **Verwerfen**: die Idee wird nicht weiterverfolgt. Auch hier ist eine **Begründung Pflicht**.
 
 Eine Entscheidung lässt sich zurücknehmen; dann gilt wieder die davor (oder die Idee ist wieder offen). Alles wird
-protokolliert, die Begründung steht im Verlauf der Idee und kommt mit dem nächsten Abgleich auch in die Datei im Repo.
+protokolliert, die Begründung steht im Verlauf der Idee und kommt kurz darauf auch in die Datei im Repo.
 
 Offene Ideen stehen für Sie außerdem als Aufgabe unter **Freigaben**, und das Widget **Ideen warten auf Entscheidung** auf der
 Übersicht zählt sie.
@@ -64,10 +65,12 @@ erzeugen“ haben und das Modul „Tickets“ eingerichtet ist. Titel und Beschr
 Ticket. Spätere Änderungen an der Idee ändern das Ticket nicht.
 
 - Das Modul „Tickets“ legt das Ticket an, meist innerhalb weniger Minuten. Der Link steht an der Idee (öffnet in neuem
-  Tab), sobald der nächste Abgleich ihn geholt hat; dann steht der Ticketschlüssel auch in der Datei im Repo.
+  Tab), sobald der nächste Abgleich ihn geholt hat; kurz darauf steht der Ticketschlüssel auch in der Datei im Repo.
 - **Zurückziehen** geht, solange der Auftrag noch nicht angenommen ist. Danach ist er auch erneut möglich. Nach der Annahme
   lässt er sich nicht mehr zurückziehen; das Ticket schließen Sie dann im Ticketsystem.
 - Je Idee gibt es ein Ticket: ist es erzeugt, bleibt der Knopf weg.
+- Unter **Tickets im Repo** stehen die Schlüssel, die in der Datei der Idee eingetragen sind, auch von Hand. Stehen dort schon
+  welche, brauchen Sie kein neues Ticket.
 
 ## Wer was sieht
 

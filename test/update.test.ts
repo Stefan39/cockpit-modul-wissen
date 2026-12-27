@@ -1,5 +1,5 @@
 /**
- * Update von 0.3.0 (`fixtures/0.3.0/`, Commit f5eefbd) über den echten Installer des Kerns, die Einstellung `ticketsystem`
+ * Update von 0.3.0 und 0.4.0 (`fixtures/`, Commits f5eefbd und f69aa93) über den echten Installer des Kerns, die Einstellung `ticketsystem`
  * und die Token für den Agenten: an das Modul gebunden (Verwaltung → Module → Einrichten) und vom Server-Kommando.
  *
  * Läuft nur mit `TEST_DATABASE_URL` (Name endet auf `_test`).
@@ -14,15 +14,15 @@ import { einstellungenSpeichern, einstellungenStand } from '@stefan39/cockpit/mo
 import { aktiveModule } from '@stefan39/cockpit/module/modul-speicher';
 import { testDatenbankUrl } from '@stefan39/cockpit/testen/testdatenbank';
 import { VORLAGE_DATEI } from '../scripts/vorlage-bauen.mjs';
+import { branchHaengt } from '../vorlagen/abgleich.js';
 import { ADMIN, agentenApi, ideenDatei, konsolenToken, seite, vorlageLaufen } from './cockpit.js';
 import { auftrag, entscheiden, idee, kontoAnlegen, KONTO } from './hilfen.js';
 import { instanzAnlegen, KENNUNG, type Instanz } from './instanz.js';
 import type { Anfrage, Workflow } from './n8n.js';
 import { paketLesen } from './paket.js';
 
-const ALT = 'test/fixtures/0.3.0';
 const NEU = JSON.parse(readFileSync(VORLAGE_DATEI, 'utf8')) as Workflow;
-const ALTE_VORLAGE = JSON.parse(readFileSync(`${ALT}/vorlagen/wissen-sync.n8n.json`, 'utf8')) as Workflow;
+const vorlageAus = (wurzel: string): Workflow => JSON.parse(readFileSync(`${wurzel}/vorlagen/wissen-sync.n8n.json`, 'utf8')) as Workflow;
 const LINK = 'https://beispiel.atlassian.net/browse/ABC-7';
 const EIGENER_LINK = 'https://jira.firma.example/browse/ABC-9';
 
@@ -64,27 +64,31 @@ describe.skipIf(!testDatenbankUrl)('Update, Einstellung und Token (echte Datenba
     await vorlageLaufen(vorlage, { dateien, api, agent });
   }
 
-  describe('von 0.3.0', () => {
-    /** Ideen, Entscheidungen und ein erledigter Auftrag mit Ticket-Link, wie sie 0.3.0 hinterlässt. */
+  describe.each(['0.3.0', '0.4.0'])('von %s', (version) => {
+    const wurzel = `test/fixtures/${version}`;
+    const alteVorlage = vorlageAus(wurzel);
+
+    /** Ideen, Entscheidungen und ein erledigter Auftrag mit Ticket-Link, wie die alte Fassung sie hinterlässt. */
     async function bestand(): Promise<{ agent: pg.Pool; token: string }> {
-      await installieren(ALT);
+      await installieren(wurzel);
       const agent = await instanz.agentZugang();
       const token = await konsolenToken(instanz);
       for (const name of ['offen', 'geplant', 'unreif', 'verworfen']) {
         dateien.set(`ideen/${name}.md`, ideenDatei(name));
       }
       await erfassen('Erfasst');
-      await lauf(ALTE_VORLAGE, agent, token);
+      await lauf(alteVorlage, agent, token);
       await entscheiden(pool, 'geplant', 'geplant');
       await entscheiden(pool, 'unreif', 'nicht_ausgereift');
       await entscheiden(pool, 'verworfen', 'verworfen', 'Passt nicht zu uns.');
-      await lauf(ALTE_VORLAGE, agent, token);
+      await lauf(alteVorlage, agent, token);
       await auftrag(pool, 'geplant', { schluessel: 'ABC-7' });
-      await lauf(ALTE_VORLAGE, agent, token);
-      await lauf(ALTE_VORLAGE, agent, token);
+      await lauf(alteVorlage, agent, token);
+      await lauf(alteVorlage, agent, token);
       return { agent, token };
     }
 
+    /** Alle Zeilen, ohne was erst die Fachmigration 0004 bringt (`tickets`, ihr Eintrag in `_migration`). */
     async function zeilen(): Promise<Record<string, unknown>[][]> {
       const abfragen = [
         'SELECT * FROM wissen.idee ORDER BY id',
@@ -92,7 +96,7 @@ describe.skipIf(!testDatenbankUrl)('Update, Einstellung und Token (echte Datenba
         'SELECT * FROM cockpit.entscheidung_begruendung ORDER BY entscheidung_id',
         'SELECT * FROM cockpit.auftrag ORDER BY id',
         'SELECT * FROM cockpit.erfassung ORDER BY id',
-        'SELECT * FROM wissen._migration ORDER BY version',
+        'SELECT * FROM wissen._migration WHERE version < 4 ORDER BY version',
       ];
       const gelesen: Record<string, unknown>[][] = [];
       for (const abfrage of abfragen) {
@@ -101,8 +105,10 @@ describe.skipIf(!testDatenbankUrl)('Update, Einstellung und Token (echte Datenba
       for (const view of ['v_modul_wissen_idee ORDER BY id', 'v_modul_wissen_widget_offen']) {
         gelesen.push((await instanz.leser.query<Record<string, unknown>>(`SELECT * FROM wissen.${view}`)).rows);
       }
-      return gelesen;
+      return gelesen.map((tabelle) => tabelle.map(({ tickets: _, ...zeile }) => zeile));
     }
+
+    const tickets = async (): Promise<unknown[]> => (await pool.query('SELECT id, tickets FROM wissen.idee WHERE tickets IS NOT NULL')).rows;
 
     it('ändert keine Zeile, die Views bleiben lesbar und der Ticketlink bleibt ein Link', async () => {
       const { agent, token } = await bestand();
@@ -114,8 +120,9 @@ describe.skipIf(!testDatenbankUrl)('Update, Einstellung und Token (echte Datenba
       await installieren();
 
       expect(await zeilen()).toEqual(vorher);
-      expect((await pool.query('SELECT paket_version FROM cockpit.modul WHERE kennung = $1 AND aktiv', [KENNUNG])).rows).toEqual([{ paket_version: '0.4.0' }]);
+      expect((await pool.query('SELECT paket_version FROM cockpit.modul WHERE kennung = $1 AND aktiv', [KENNUNG])).rows).toEqual([{ paket_version: '0.5.0' }]);
       expect((await seite(instanz, '/module/wissen/geplant')).html).toContain(`href="${LINK}"`);
+      expect(await tickets()).toEqual([]);
       // Passwort und Token gelten weiter. Eine neue Verbindung: der Pool könnte noch eine von vor dem Update halten.
       const frisch = new pg.Client({ connectionString: agent.options.connectionString });
       await frisch.connect();
@@ -125,12 +132,34 @@ describe.skipIf(!testDatenbankUrl)('Update, Einstellung und Token (echte Datenba
       } finally {
         await frisch.end();
       }
+      // Der erste Lauf füllt nur `tickets`: keine Idee wird jünger (und so wieder zur Aufgabe), nichts wird gemeldet.
       expect(await zeilen()).toEqual(vorher);
+      expect(await tickets()).toEqual([{ id: 'geplant', tickets: 'ABC-7' }]);
+      expect((await pool.query('SELECT 1 FROM wissen.meldung')).rowCount).toBe(0);
       expect([...dateien]).toEqual(repo);
     });
 
+    it('die alte Vorlage läuft gegen das neue Schema weiter', async () => {
+      const { agent, token } = await bestand();
+      await installieren();
+      dateien.set('ideen/spaeter.md', ideenDatei('spaeter'));
+      await erfassen('Noch eine');
+      await entscheiden(pool, 'offen', 'geplant');
+      const gesehen = new Map<string, number[]>();
+      await lauf(alteVorlage, agent, token, gesehen);
+      expect(gesehen.get('Ereignis senden')).toEqual([201, 201]);
+      const stand = async (): Promise<unknown[]> => (await pool.query("SELECT id, status FROM wissen.idee WHERE id IN ('spaeter', 'noch-eine', 'offen') ORDER BY id")).rows;
+      const soll = [{ id: 'noch-eine', status: 'offen' }, { id: 'offen', status: 'geplant' }, { id: 'spaeter', status: 'offen' }];
+      expect(await stand()).toEqual(soll);
+      // Danach die neue Vorlage: nichts wird noch einmal gemeldet.
+      gesehen.clear();
+      await lauf(NEU, agent, token, gesehen);
+      expect(gesehen.get('Ereignis senden')).toBeUndefined();
+      expect(await stand()).toEqual(soll);
+    });
+
     it('unter „Einrichten“ stehen danach die Einstellung, die Vorlage zum Herunterladen und „Token erzeugen“', async () => {
-      await installieren(ALT);
+      await installieren(wurzel);
       await installieren();
       const basis = '/verwaltung/system/module/wissen';
       const { html } = await seite(instanz, `${basis}/einrichten`);
@@ -140,10 +169,6 @@ describe.skipIf(!testDatenbankUrl)('Update, Einstellung und Token (echte Datenba
       expect((await seite(instanz, `${basis}/vorlage/1`)).html).toBe(readFileSync(VORLAGE_DATEI, 'utf8'));
     });
 
-    // Ändert sich die Vorlage, entfallen dieser Test und im Betreuer-Handbuch „Sie importieren nichts neu“ gemeinsam.
-    it('braucht keinen neuen Import: die Vorlage ist Byte für Byte die von 0.3.0', () => {
-      expect(readFileSync(VORLAGE_DATEI, 'utf8')).toBe(readFileSync(`${ALT}/vorlagen/wissen-sync.n8n.json`, 'utf8'));
-    });
   });
 
   describe('Einstellung „Ticketsystem“', () => {
@@ -233,6 +258,13 @@ describe.skipIf(!testDatenbankUrl)('Update, Einstellung und Token (echte Datenba
       const token = await gebundenesToken();
       await alleAufrufeGelingen(token);
       expect((await fremd(token)).body).toEqual({ fehler: 'falsches_modul' });
+    });
+
+    it('das Cockpit nimmt „Ideen konnten nicht gespeichert werden“ an', async () => {
+      await installieren();
+      const { meldung } = branchHaengt({ id: 'c'.repeat(40), timestamp: '2026-12-24T09:00:00+01:00' }, '2026-12-24T09:00:00.000Z');
+      const gesendet = await agentenApi(instanz, await konsolenToken(instanz), { knoten: 'Ereignis senden', methode: 'POST', url: new URL('https://cockpit.example/intern/ereignis'), zugang: '', rumpf: JSON.stringify(meldung?.rumpf) });
+      expect([gesendet.statusCode, gesendet.body]).toEqual([201, { id: expect.anything() as unknown }]);
     });
 
     it('ohne Bindung (Server-Kommando, wie bisher): jeder Aufruf der Vorlage gelingt', async () => {

@@ -46,7 +46,8 @@ erzeugte Links bleiben. Zurückziehen lässt sich ein Auftrag, bis der Agent des
 
 Erfasst jemand etwas, das nicht ins Repo soll (doppelt, aus Versehen), sehen Sie es auf der Modulseite im Kasten „Offene
 Erfassungen anderer“ und können es **verwerfen**, solange der Assistent es noch nicht übernommen hat. Es wird markiert, nicht
-gelöscht, und protokolliert.
+gelöscht, und protokolliert. Lässt Ihr Betrieb Änderungen am Repo vorher prüfen, kann die Datei schon unterwegs sein, solange die
+Erfassung noch im Kasten steht: dann erscheint die Idee trotzdem in der Liste, und Sie löschen die Datei im Repo.
 
 ## Meldungen
 
@@ -55,6 +56,7 @@ gelöscht, und protokolliert.
 | Neue Idee wartet auf Entscheidung | Achtung | Konten mit `wissen.ideen_entscheiden` |
 | Idee zur Überarbeitung zurück | Achtung | der Ersteller der Idee, wenn er ein Konto hat |
 | Konflikt im Abgleich der Ideen | Störung | alle, die das Modul sehen |
+| Ideen konnten nicht gespeichert werden | Störung | alle, die das Modul sehen |
 
 Achtung und Störung stehen 7 Tage in der Glocke; über Verwaltung → Kanäle lassen sie sich zusätzlich an Mail, Slack oder
 Telegram leiten. Kanäle nennen nur die Art der Meldung, nie den Titel der Idee.
@@ -63,6 +65,14 @@ Telegram leiten. Kanäle nennen nur die Art der Meldung, nie den Titel der Idee.
 Assistent nichts und meldet den Konflikt einmal, bis jemand die Datei angleicht. Es geht nichts verloren; nach dem Angleichen
 läuft der Abgleich von selbst weiter. Angleichen heißt: im Repo den Status auf die Entscheidung setzen, die Änderung im Repo
 zurücknehmen oder die Entscheidung im Cockpit zurücknehmen (Einzelheiten im Handbuch für Betreuer).
+
+**Ideen konnten nicht gespeichert werden:** Lässt Ihr Betrieb Änderungen am Repo vorher prüfen, warten sie dort seit über 30 Minuten
+auf die Übernahme. Bis dahin kommt nichts Neues aus dem Cockpit ins Repo; verloren geht nichts. Geben Sie Ihrem Betreuer Bescheid.
+Liegt es an einem Text aus dem Cockpit, etwa einem Passwort in einer Begründung, können Sie selbst helfen: die Entscheidung
+zurücknehmen (mit dem Recht „Über Ideen entscheiden“) oder die Erfassung **verwerfen**. Neu entscheiden oder erfassen Sie erst, wenn
+Ihr Betreuer die abgelehnte Änderung im Repo entfernt hat.
+
+Ist das Cockpit kurz nicht erreichbar, kommt eine Meldung mit einem der nächsten Abgleiche. In seltenen Fällen kommt sie doppelt an.
 
 ## Widget
 

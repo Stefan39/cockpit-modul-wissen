@@ -29,6 +29,15 @@ function formatAus(wert) {
 }
 
 /**
+ * Ob Git den Namen als Branch annimmt, enger gefasst: nur Buchstaben ohne Umlaute, Ziffern und `._/-`.
+ * @param {string} name
+ */
+function branchNameGueltig(name) {
+  if (name.length > 100 || name.endsWith('.') || name.includes('..')) return false;
+  return name.split('/').every((teil) => /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(teil) && !teil.endsWith('.lock')) && !name.startsWith('-');
+}
+
+/**
  * Der Schreibweg für diesen Lauf aus den Einstellungen und, im Weg `branch`, der Antwort auf die Abfrage des Branches.
  * @param {Record<string, unknown>} einstellungen
  * @returns {import('../abgleich.js').Schreibweg}
@@ -40,6 +49,11 @@ function schreibwegAus(einstellungen) {
   if (schreiben !== 'branch') throw new Error('wissen-sync gestört: Einstellung „schreiben“ muss direkt, branch oder aus sein, nichts geschrieben');
   if (typeof schreibBranch !== 'string' || schreibBranch === '' || schreibBranch === zweig) {
     throw new Error('wissen-sync gestört: Einstellung „schreibBranch“ fehlt oder nennt den Hauptzweig, nichts geschrieben');
+  }
+  if (!branchNameGueltig(schreibBranch)) {
+    throw new Error(
+      'wissen-sync gestört: Einstellung „schreibBranch“ ist kein gültiger Branch-Name (Buchstaben, Ziffern und . _ / -, höchstens 100 Zeichen), nichts geschrieben',
+    );
   }
   const status = $('Schreib-Branch lesen').first().json.statusCode;
   if (status === 404) return 'branch';

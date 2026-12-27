@@ -68,6 +68,9 @@ zurücknehmen oder die Entscheidung im Cockpit zurücknehmen (Einzelheiten im Ha
 
 **Ideen konnten nicht gespeichert werden:** Lässt Ihr Betrieb Änderungen am Repo vorher prüfen, warten sie dort seit über 30 Minuten
 auf die Übernahme. Bis dahin kommt nichts Neues aus dem Cockpit ins Repo; verloren geht nichts. Geben Sie Ihrem Betreuer Bescheid.
+Liegt es an einem Text aus dem Cockpit, etwa einem Passwort in einer Begründung, können Sie selbst helfen: die Entscheidung
+zurücknehmen (mit dem Recht „Über Ideen entscheiden“) oder die Erfassung **verwerfen**. Neu entscheiden oder erfassen Sie erst, wenn
+Ihr Betreuer die abgelehnte Änderung im Repo entfernt hat.
 
 Ist das Cockpit kurz nicht erreichbar, kommt eine Meldung mit einem der nächsten Abgleiche. In seltenen Fällen kommt sie doppelt an.
 

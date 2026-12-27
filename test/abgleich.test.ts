@@ -4,6 +4,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
 import {
   base64NachText,
   bereichAusErfassung,
@@ -291,6 +292,20 @@ describe('Frontmatter', () => {
     expect(frontmatterLesen(text).daten).toEqual(daten);
     expect(text).toContain('g: 2026-12-16\n');
     expect(text).not.toMatch(/[\u2028\u0085]/);
+  });
+});
+
+describe('Werte, die YAML als Zahl läse (COPI-281)', () => {
+  const geschrieben = (wert: string | string[]): string => frontmatterSchreiben({ title: wert }, '').split('\n')[1] ?? '';
+
+  it.each(['1e5', '1E+5', '1.5e-3', '1.e5', '0x1f', '0X1F', '0o17', '0b101', '1_000', '1_000.5', '.inf', '.5', '12'])('%s steht in Anführungszeichen, auch in einer Liste', (wert) => {
+    expect(geschrieben(wert)).toBe(`title: "${wert}"`);
+    expect(geschrieben([wert])).toBe(`title: ["${wert}"]`);
+    for (const version of ['1.1', '1.2'] as const) expect(parse(geschrieben(wert), { version })).toEqual({ title: wert });
+  });
+
+  it.each(['2026-12-16', '3 Ideen', '2-Faktor', '3D-Druck', '1e5 Aufrufe', '0xyz', '1_000 Euro', '24/7', '5e', 'e5', 'v1.2'])('%s bleibt ohne Anführungszeichen', (wert) => {
+    expect(geschrieben(wert)).toBe(`title: ${wert}`);
   });
 });
 
@@ -1163,6 +1178,19 @@ describe('Dateien zeilengenau ändern (COPI-281)', () => {
     expect(inhalt).not.toMatch(/\p{Surrogate}/u);
   });
 
+  it.each([
+    ['älter als heute', 'created: 2026-11-01\nupdated: 2026-11-02', '2026-12-16'],
+    ['created nach heute (UTC)', 'created: 2026-12-17\nupdated: 2026-11-02', '2026-12-17'],
+    ['updated nach heute', 'created: 2026-12-17\nupdated: "2026-12-18"', '2026-12-18'],
+    ['kein Kalendertag', 'created: 2027-02-30\nupdated: 2027-13-01', '2026-12-16'],
+    ['kein Datum', 'created: morgen\nupdated: [2027-01-01]', null],
+    ['created kein Datum', 'created: [2027-01-01]\nupdated: später', '2026-12-16'],
+  ])('updated ist nie früher als created oder der bisherige Wert (%s)', (_name, zeiten, erwartet) => {
+    const commit = nachEntscheidung(`---\nstatus: open\n${zeiten}\n---\nText.\n`, 'verworfen').commits[0];
+    if (erwartet === null) expect(commit).toBeUndefined();
+    else expect(frontmatterLesen(commit?.inhalt ?? '').daten.updated).toBe(erwartet);
+  });
+
   it('standard schreibt wie 0.4.0', () => {
     const vorher = '---\ntitle: Suche\nstatus:  open\nsummary: "a: b"\n---\n\nText.\n\n\n';
     expect(nachEntscheidung(vorher, 'verworfen', { format: 'standard' }).commits[0]?.inhalt).toBe(
@@ -1414,49 +1442,49 @@ describe('Tickets aus der Datei (COPI-281)', () => {
   const lesen = (feld: string): string | null => ticketsAusRepo(frontmatterLesen(`---\ntitle: A\n${feld}\nstatus: open\n---\n`).roh.tickets);
 
   it.each([
-    ['Liste', 'tickets: [JAC-1071, COPI-266]', 'JAC-1071, COPI-266'],
-    ['Liste mit Anführungszeichen und Kommentar', 'tickets: ["JAC-1", \'JAC-2\'] # siehe [X-9]', 'JAC-1, JAC-2'],
-    ['Liste über mehrere Zeilen', 'tickets: [JAC-1, # alt\n  JAC-2,\n]', 'JAC-1, JAC-2'],
-    ['einzelner Wert', 'tickets: JAC-1 # alt', 'JAC-1'],
-    ['Aufzählung als Text', 'tickets: "JAC-1, JAC-2"', 'JAC-1, JAC-2'],
-    ['Blockliste', 'tickets:\n  - JAC-1\n  - "JAC-2" # alt\n  # - JAC-3', 'JAC-1, JAC-2'],
-    ['Blockliste ohne Einzug', 'tickets:\n- JAC-1\n- JAC-2', 'JAC-1, JAC-2'],
-    ['klein geschrieben und doppelt', 'tickets: [jac-1, JAC-1]', 'JAC-1'],
-    ['nur, was wie ein Schlüssel aussieht', 'tickets: [JAC-1, siehe JAC-2, "<b>", ABC-0, https://x.example/ABC-7]', 'JAC-1'],
+    ['Liste', 'tickets: [ABC-1071, ABC-266]', 'ABC-1071, ABC-266'],
+    ['Liste mit Anführungszeichen und Kommentar', 'tickets: ["ABC-1", \'ABC-2\'] # siehe [X-9]', 'ABC-1, ABC-2'],
+    ['Liste über mehrere Zeilen', 'tickets: [ABC-1, # alt\n  ABC-2,\n]', 'ABC-1, ABC-2'],
+    ['einzelner Wert', 'tickets: ABC-1 # alt', 'ABC-1'],
+    ['Aufzählung als Text', 'tickets: "ABC-1, ABC-2"', 'ABC-1, ABC-2'],
+    ['Blockliste', 'tickets:\n  - ABC-1\n  - "ABC-2" # alt\n  # - ABC-3', 'ABC-1, ABC-2'],
+    ['Blockliste ohne Einzug', 'tickets:\n- ABC-1\n- ABC-2', 'ABC-1, ABC-2'],
+    ['klein geschrieben und doppelt', 'tickets: [abc-1, ABC-1]', 'ABC-1'],
+    ['nur, was wie ein Schlüssel aussieht', 'tickets: [ABC-1, siehe ABC-2, "<b>", ABC-0, https://x.example/ABC-7]', 'ABC-1'],
     ['leer', 'tickets:', null],
     ['leere Liste', 'tickets: []', null],
     ['null', 'tickets: null', null],
     ['kein Schlüssel dabei', 'tickets: [später]', null],
-    ['Feld fehlt', 'tags: [JAC-1]', null],
+    ['Feld fehlt', 'tags: [ABC-1]', null],
   ])('%s', (_, feld, erwartet) => {
     expect(lesen(feld)).toBe(erwartet);
   });
 
   it('höchstens 500 Zeichen, nur ganze Schlüssel, dann …', () => {
-    const viele = Array.from({ length: 200 }, (_, i) => `JAC-${String(1000 + i)}`);
+    const viele = Array.from({ length: 200 }, (_, i) => `ABC-${String(1000 + i)}`);
     const text = lesen(`tickets: [${viele.join(', ')}]`) ?? '';
     expect(text.length).toBeLessThanOrEqual(500);
-    expect(text).toMatch(/^(JAC-\d{4}, )+…$/);
+    expect(text).toMatch(/^(ABC-\d{4}, )+…$/);
     expect(lesen(`tickets: [${viele.slice(0, 50).join(', ')}]`)).toBe(viele.slice(0, 50).join(', '));
   });
 
-  const inhalt = ideeText({ title: 'A', status: 'open', tickets: '[JAC-1]' });
+  const inhalt = ideeText({ title: 'A', status: 'open', tickets: '[ABC-1]' });
   const d = datei('ideen/a.md', inhalt);
   const stand = zeile('a', 'ideen/a.md', { titel: 'A', blob_sha: d.sha });
 
   it('eine Zeile ohne die Spalte wird still gefüllt, danach ist nichts mehr zu tun', () => {
     const { erster, zweiter } = zweimal(eingabe({ repoDateien: [d], ideen: [stand] }));
-    expect(erster.upserts).toEqual([{ ...stand, tickets: 'JAC-1', still: true }]);
+    expect(erster.upserts).toEqual([{ ...stand, tickets: 'ABC-1', still: true }]);
     expect([erster.ereignisse, erster.commits]).toEqual([[], []]);
     nichtsZuTun(zweiter);
   });
 
   it('nur die Tickets in der Datei geändert: still; zusammen mit dem Titel: nicht', () => {
-    const mit = { ...stand, tickets: 'JAC-1' };
+    const mit = { ...stand, tickets: 'ABC-1' };
     const still = (text: string): boolean | undefined => planen(eingabe({ repoDateien: [datei('ideen/a.md', text)], ideen: [mit] })).upserts[0]?.still;
-    expect(still(inhalt.replace('[JAC-1]', '[JAC-1, JAC-2]'))).toBe(true);
-    expect(still(inhalt.replace('tickets: [JAC-1]\n', ''))).toBe(true);
-    expect(still(inhalt.replace('[JAC-1]', '[JAC-2]').replace('title: A', 'title: B'))).toBeUndefined();
+    expect(still(inhalt.replace('[ABC-1]', '[ABC-1, ABC-2]'))).toBe(true);
+    expect(still(inhalt.replace('tickets: [ABC-1]\n', ''))).toBe(true);
+    expect(still(inhalt.replace('[ABC-1]', '[ABC-2]').replace('title: A', 'title: B'))).toBeUndefined();
   });
 
   it('auch neben einem schon gemeldeten Konflikt: still gefüllt, keine zweite Meldung, blob_sha bleibt', () => {
@@ -1464,7 +1492,7 @@ describe('Tickets aus der Datei (COPI-281)', () => {
     const danach = anwenden(start, planen(start));
     const ohne = { ...danach, ideen: danach.ideen.map((z) => ({ ...z, tickets: null })) };
     const plan = planen(ohne);
-    expect(plan.upserts).toEqual([expect.objectContaining({ tickets: 'JAC-1', blob_sha: d.sha, still: true })]);
+    expect(plan.upserts).toEqual([expect.objectContaining({ tickets: 'ABC-1', blob_sha: d.sha, still: true })]);
     expect(plan.ereignisse).toEqual([]);
     nichtsZuTun(planen(anwenden(ohne, plan)));
   });

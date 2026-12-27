@@ -899,6 +899,7 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
       [{ format: 'Wissensbasis' }, /Einstellung „format“/],
       [{ schreiben: 'branch', schreibBranch: '' }, /Einstellung „schreibBranch“/],
       [{ schreiben: 'branch', schreibBranch: 'main' }, /Einstellung „schreibBranch“/],
+      ...['chat ideen', 'chat/../ideen', 'chat//ideen', '/ideen', 'ideen/', 'ideen.', 'chat/.ideen', 'ideen.lock', 'chat.lock/ideen', '-ideen', 'ideen~1', 'übung', 'a'.repeat(101)].map((name): [Record<string, string>, RegExp] => [{ schreiben: 'branch', schreibBranch: name }, /„schreibBranch“ ist kein gültiger Branch-Name/]),
     ])('Einstellungen %j: der Lauf bricht mit klarer Meldung ab, nichts geschrieben', async (werte, meldung) => {
       gilt({ wert: 'geplant' });
       erfassungen = [neueErfassung];

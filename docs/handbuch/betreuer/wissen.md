@@ -139,11 +139,16 @@ und einen Lauf abwarten; davor wieder eine Sicherung anlegen.
    wählen und `schreiben` auf `aus`. Der Zugang `Forgejo wissen-sync` braucht ein Token für das neue Repo. Einen Lauf abwarten und
    die Liste prüfen. Gibt es im neuen Repo noch keinen Ordner `ideen/`, bricht der Lauf ab, ohne etwas zu ändern.
 2. **Schreiben über den Branch:** `schreiben` auf `branch` und `schreibBranch` auf den Namen, den der Prüfworkflow im Repo erwartet.
-   Mit einer Entscheidung ausprobieren, dass er den Branch übernimmt und löscht.
+   Das Token in `Forgejo wissen-sync` braucht jetzt Schreibrecht und muss diesen Branch anlegen dürfen (Branch-Schutz im Repo
+   prüfen); ein Token nur zum Lesen aus Stufe 1 ersetzen. Mit einer Entscheidung ausprobieren, dass der Prüfworkflow den Branch
+   übernimmt und löscht.
 
 **Ideen des alten Repos, die es im neuen nicht gibt, verschwinden schon in Stufe 1 aus der Liste.** Ihre Zeilen werden als gelöscht
 markiert, nicht gelöscht; die Dateien im alten Repo bleiben. Dateien mit demselben Pfad oder derselben `cockpit_id` bleiben dieselbe
-Idee. Jede andere Datei mit `status: open` gilt als neue Idee und löst eine Meldung aus.
+Idee, **auch mit ihrer alten Entscheidung:** passt der Status im neuen Repo dazu, trägt der Agent sie in Stufe 2 in die Datei ein,
+sonst meldet er schon in Stufe 1 einen Konflikt. Vor dem Umzug deshalb die Pfade unter `ideen/` in beiden Repos vergleichen; steht
+hinter einem gleichen Pfad eine andere Idee, die Entscheidung im Cockpit zurücknehmen und einen Lauf abwarten. Jede andere Datei
+mit `status: open` gilt als neue Idee und löst eine Meldung aus.
 
 ## Von 0.3.0 auf 0.4.0
 
@@ -320,9 +325,10 @@ gewählte Bereich; bei „Sonstiges“ entfällt das Feld), `created`, `updated`
 `cockpit_id` noch `cockpit_erfassung`; umbenannt ist sie damit für das Cockpit eine neue Idee. Eine schon geschriebene
 Erfassung erkennt der Agent in beiden Formaten an `cockpit_erfassung` oder `source`.
 
-In vorhandenen Dateien ändert der Agent nur die Zeilen `status`, `updated` und `tickets` und den Abschnitt `## Verlauf`. Ist die
-Schreibweise nicht eindeutig (etwa ein doppeltes Feld oder `"status":`), bleibt die Datei unangetastet; der Lauf nennt sie
-als Hinweis, und die Entscheidung gilt weiter im Cockpit. Von einer Beschreibung über 10.000 Zeichen zeigt das Cockpit den
+In vorhandenen Dateien ändert der Agent nur die Zeilen `status`, `updated` und `tickets` und den Abschnitt `## Verlauf`. `updated` ist
+der heutige Tag (UTC), aber nie früher als `created` oder das bisherige `updated`. Ist die Schreibweise nicht eindeutig
+(etwa ein doppeltes Feld oder `"status":`), bleibt die Datei unangetastet; der Lauf nennt sie als Hinweis, und die
+Entscheidung gilt weiter im Cockpit. Von einer Beschreibung über 10.000 Zeichen zeigt das Cockpit den
 Anfang, von einem Verlauf darüber das Ende. Unbekannte Werte gelten als offen. Commits tragen den Autor `wissen-sync` und die Nachricht
 `wissen(ideen): <betreff>` mit Absatz `Warum: …`.
 
@@ -340,7 +346,7 @@ Drei Werte im Knoten „Einstellungen“ legen fest, ob, wohin und in welcher Fo
 | Einstellung | Vorgabe | Bedeutung |
 | --- | --- | --- |
 | `schreiben` | `direkt` | `direkt`, `branch` oder `aus`, siehe unten. Bei jedem anderen Wert bricht der Lauf ab, ohne etwas zu schreiben |
-| `schreibBranch` | `chat/cockpit-ideen` | Name des Branches im Weg `branch`; nicht der Hauptzweig (`zweig`) |
+| `schreibBranch` | `chat/cockpit-ideen` | Name des Branches im Weg `branch`; nicht der Hauptzweig (`zweig`). Buchstaben ohne Umlaute, Ziffern und `._/-`, höchstens 100 Zeichen; bei einem ungültigen Namen bricht der Lauf ab, ohne etwas zu schreiben |
 | `format` | `standard` | Statuswörter und Felder neuer Dateien: `standard` oder `wissensbasis` (oben) |
 
 | Weg | Was geschieht | Wann er passt |
@@ -361,8 +367,9 @@ gemeldet. Eine Erfassung, deren Datei schon auf dem Hauptzweig liegt, wird immer
   Wurde eine Entscheidung auf dem Branch zurückgenommen oder ersetzt, trägt der Agent den letzten Stand nach.
 - **Der Branch wurde abgelehnt** (er steht noch, der Prüfworkflow ist rot): den Grund im Prüfworkflow lesen und beheben, dann
   **den Branch löschen**. Der nächste Lauf schreibt alles neu, das noch aussteht. Verloren geht nichts; bis dahin warten
-  auch die übrigen Änderungen. Liegt es an derselben Datei, die jemand auf dem Hauptzweig geändert hat, gilt nach dem Löschen
-  die normale Regel unter „Konflikte“.
+  auch die übrigen Änderungen. Liegt es an einem Text aus dem Cockpit, zuerst
+  [diesen zurückziehen](#ein-text-aus-dem-cockpit-wird-abgelehnt), sonst schreibt der Agent ihn wieder. Liegt es an derselben
+  Datei, die jemand auf dem Hauptzweig geändert hat, gilt nach dem Löschen die normale Regel unter „Konflikte“.
 - **Steht der Branch länger als 30 Minuten** (gemessen an seinem letzten Commit), meldet der Agent „Ideen konnten nicht gespeichert
   werden“ an alle, die das Modul sehen, einmal je Stand des Branches. Meist ist er abgelehnt, oder der Prüfworkflow läuft nicht.
 - **Ändert jemand eine Datei von Hand, während ihre Entscheidung auf dem Branch wartet,** meldet der Agent den Konflikt sofort, auch
@@ -379,7 +386,7 @@ in „Schreiben gestört“ mit dem Status:
 | Status | Meist |
 | --- | --- |
 | 401 | Token in `Forgejo wissen-sync` ungültig oder abgelaufen |
-| 403 | kein Schreibrecht, Hauptzweig geschützt, oder ein Hook auf dem Server lehnt den Inhalt ab (etwa etwas, das wie ein Geheimnis aussieht) |
+| 403 | kein Schreibrecht, Hauptzweig geschützt, oder ein Hook auf dem Server lehnt den Inhalt ab (etwa etwas, das wie ein Geheimnis aussieht): [Text zurückziehen](#ein-text-aus-dem-cockpit-wird-abgelehnt) |
 | 404 | `repo` oder `zweig` falsch, oder das Token sieht das Repo nicht |
 | 500, keine Antwort | Forgejo gestört |
 
@@ -391,6 +398,25 @@ Meldung. Er steht dann nur in der Ausgabe von „Forgejo schreiben“.
 
 Den genauen Grund zeigt die Ausgabe des Knotens „Forgejo schreiben“ in der Ausführung. Lässt sich im Weg `branch` nicht klären, ob
 der Branch noch steht (Antwort weder 200 noch 404), endet der Lauf mit „Branch lesen (HTTP …)“, bevor er etwas schreibt.
+
+### Ein Text aus dem Cockpit wird abgelehnt
+
+Titel und Beschreibung einer Erfassung und die Begründung einer Entscheidung schreibt der Agent, wie sie im Cockpit stehen. Lehnt
+der Prüfworkflow oder ein Hook auf dem Server so einen Text ab (Formatprüfung, Geheimnisprüfung), hilft Löschen des Branches allein
+nicht: der nächste Lauf schreibt denselben Text wieder. In dieser Reihenfolge:
+
+1. **Den Text im Cockpit zurückziehen.** Eine Entscheidung nimmt jemand mit dem Recht „Über Ideen entscheiden“ auf der Detailseite
+   der Idee zurück (**Zurücknehmen**). Eine Erfassung lässt sich nicht ändern; der Betriebs-Admin verwirft sie auf der Modulseite
+   (**Verwerfen** im Kasten „Offene Erfassungen anderer“, bei einer eigenen unter „Erfasst, wird übernommen“).
+2. **Den Branch löschen**, falls einer steht. Bei 403 gibt es keinen.
+3. **Neu entscheiden oder neu erfassen**, ohne die beanstandete Stelle.
+
+Im Weg `branch` wartet bis dahin auch alles andere, weil ein Lauf alle Änderungen zusammen schreibt; im Weg `direkt` nur die
+betroffene Idee. War der Text ein echtes Geheimnis, ersetzen Sie es: im Cockpit bleibt er gespeichert, auch zurückgenommen oder
+verworfen.
+
+**Bei 403 kommt im Cockpit keine Meldung**, der Lauf endet nur in n8n rot. Richten Sie deshalb dort einen Error-Workflow ein (unten,
+„Fehlgeschlagene Ausführungen melden lassen“).
 
 ### Entscheidungen und Ticket-Links
 

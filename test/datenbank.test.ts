@@ -177,13 +177,13 @@ describe.skipIf(!testDatenbankUrl)('Modul „Wissen“ (echte Datenbank)', () =>
 
   describe('Spalte „tickets“', () => {
     it('zeigt die Schlüssel aus der Datei auf der Detailseite, der Link bleibt eine eigene Spalte', async () => {
-      await idee(pool, 'a-mit', { tickets: 'JAC-1071, COPI-266', ticketUrl: 'https://beispiel.atlassian.net/browse/ABC-7' });
+      await idee(pool, 'a-mit', { tickets: 'ABC-1071, ABC-266', ticketUrl: 'https://beispiel.atlassian.net/browse/ABC-7' });
       const gelesen = await pool.query('SELECT ticket, tickets FROM wissen.v_modul_wissen_idee');
-      expect(gelesen.rows).toEqual([{ ticket: 'https://beispiel.atlassian.net/browse/ABC-7', tickets: 'JAC-1071, COPI-266' }]);
+      expect(gelesen.rows).toEqual([{ ticket: 'https://beispiel.atlassian.net/browse/ABC-7', tickets: 'ABC-1071, ABC-266' }]);
       const { html } = await seite(instanz, '/module/wissen/a-mit');
-      expect(html).toMatch(/Tickets im Repo[\s\S]{0,300}JAC-1071, COPI-266/);
+      expect(html).toMatch(/Tickets im Repo[\s\S]{0,300}ABC-1071, ABC-266/);
       expect(html).toContain('href="https://beispiel.atlassian.net/browse/ABC-7"');
-      expect((await seite(instanz, '/module/wissen')).html).not.toContain('JAC-1071');
+      expect((await seite(instanz, '/module/wissen')).html).not.toContain('ABC-1071');
     });
   });
 

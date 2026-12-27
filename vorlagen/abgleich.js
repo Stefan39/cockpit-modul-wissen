@@ -260,6 +260,24 @@ function datum(jetzt) {
   return jetzt.slice(0, 10);
 }
 
+/**
+ * Das neue `updated` einer Datei: heute (UTC), aber nie früher als ihr `created` oder ihr bisheriges `updated`. Jemand östlich
+ * von UTC trägt nachts schon den nächsten Tag ein. Was kein Kalendertag `JJJJ-MM-TT` ist, zählt nicht.
+ * @param {string} inhalt
+ * @param {string} jetzt
+ */
+function aktualisiertAm(inhalt, jetzt) {
+  const { created, updated } = frontmatterLesen(inhalt).daten;
+  let tag = datum(jetzt);
+  for (const wert of [created, updated]) {
+    if (typeof wert !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(wert) || wert <= tag) continue;
+    const zeit = new Date(`${wert}T00:00:00Z`);
+    // `2027-02-30` rechnet JavaScript in den März um.
+    if (!Number.isNaN(zeit.getTime()) && datum(zeit.toISOString()) === wert) tag = wert;
+  }
+  return tag;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // SHA-1 (Git-Blob) und Base64, ohne `crypto` und `Buffer`, damit der Code-Knoten ohne erlaubte Module läuft
 
@@ -481,12 +499,14 @@ export function frontmatterLesen(text) {
 }
 
 const SPEZIAL = /^(true|false|yes|no|on|off|null|~|y|n)$/i;
+// Was YAML (1.1 oder 1.2) als Zahl läse: hexadezimal, oktal, binär, mit Unterstrich oder Exponent.
+const ZAHL = /^(0x[\da-f_]+|0o[0-7_]+|0b[01_]+|\d[\d_]*(\.[\d_]*)?(e[+-]?\d+)?)$/i;
 
 /** @param {string} wert */
 function skalarSchreiben(wert) {
   if (/^\d{4}-\d{2}-\d{2}$/.test(wert)) return wert;
   const schlicht =
-    /^[\p{L}\p{N}_][\p{L}\p{N} ._/()+-]*$/u.test(wert) && !/\s$/.test(wert) && !SPEZIAL.test(wert) && !/^[0-9.+-]+$/.test(wert);
+    /^[\p{L}\p{N}_][\p{L}\p{N} ._/()+-]*$/u.test(wert) && !/\s$/.test(wert) && !SPEZIAL.test(wert) && !ZAHL.test(wert) && !/^[0-9.+-]+$/.test(wert);
   if (schlicht) return wert;
   return JSON.stringify(wert).replace(/[\u0085\u2028\u2029]/g, (z) => `\\u${(z.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}`);
 }
@@ -1444,7 +1464,7 @@ export function planen(eingabe) {
       return ergebnis;
     };
 
-    const gesetzt = aktion !== null && unveraendert ? felderSetzen(d.inhalt, { status: statusNachRepo(aktion.ziel, format) ?? 'open', updated: datum(jetzt) }) : undefined;
+    const gesetzt = aktion !== null && unveraendert ? felderSetzen(d.inhalt, { status: statusNachRepo(aktion.ziel, format) ?? 'open', updated: aktualisiertAm(d.inhalt, jetzt) }) : undefined;
     if (gesetzt === null) {
       plan.hinweise.push(`${d.pfad}: Entscheidung nicht geschrieben, Schreibweise von Frontmatter, „status“ oder „updated“ nicht eindeutig`);
       // Kein Konflikt, denn kein Mensch hat die Datei seither geändert: weiter wie ohne Entscheidung (Tickets, Zeile).

@@ -217,15 +217,15 @@ describe.skipIf(!testDatenbankUrl)('SQL der Vorlage (echte Datenbank)', () => {
   });
 
   it('die Tickets aus der Datei werden gespeichert; eine still gefüllte Zeile wird nicht jünger', async () => {
-    const inhalt = '---\ntitle: A\ntickets: [JAC-1, COPI-2]\n---\n';
+    const inhalt = '---\ntitle: A\ntickets: [ABC-1, ABC-2]\n---\n';
     const repoDateien = [{ pfad: 'ideen/a.md', sha: blobSha(inhalt), inhalt }];
     await ausfuehren(planen({ repoDateien, jetzt: '2026-12-16T10:00:00.000Z' }));
-    expect((await lesen())[0]?.tickets).toBe('JAC-1, COPI-2');
+    expect((await lesen())[0]?.tickets).toBe('ABC-1, ABC-2');
     await pool.query("UPDATE wissen.idee SET tickets = NULL, aktualisiert_am = '2026-12-01T00:00:00Z'");
     const vorher = await zeit();
     const plan = planen({ repoDateien, ideen: await lesen(), jetzt: '2026-12-16T10:00:00.000Z' });
     await ausfuehren(plan);
-    expect((await lesen())[0]?.tickets).toBe('JAC-1, COPI-2');
+    expect((await lesen())[0]?.tickets).toBe('ABC-1, ABC-2');
     expect(await zeit()).toEqual(vorher);
   });
 

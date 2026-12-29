@@ -8,7 +8,7 @@ Tabellen, Views und Datenbankrollen an; die Daten schreibt der Agent. Das Cockpi
 Der Agent `wissen-sync` ist ein n8n-Workflow (unten „Abgleich“). Ohne ihn kommen keine Ideen an, und Entscheidungen stehen
 nicht in der Liste.
 
-Schon mit 0.4.0 installiert? Dann weiter bei [„Von 0.4.0 auf 0.5.0“](#von-040-auf-050), mit 0.3.0 zuerst bei
+Schon mit 0.5.0 installiert? Dann weiter bei [„Von 0.5.0 auf 0.6.0“](#von-050-auf-060), mit 0.4.0 bei [„Von 0.4.0 auf 0.5.0“](#von-040-auf-050), mit 0.3.0 zuerst bei
 [„Von 0.3.0 auf 0.4.0“](#von-030-auf-040). Von Hand eingerichtet (bis Version
 0.2.1)? Dann weiter bei [„Von 0.2.1 umsteigen“](#von-021-umsteigen). Das Einrichten ohne Installer beschreibt nur noch
 [der Stand 0.2.1](https://github.com/Stefan39/cockpit-modul-wissen/blob/fe298a6/docs/handbuch/betreuer/wissen.md).
@@ -36,13 +36,19 @@ Agent in `wissen.idee` ein (`entscheidung`, `entschieden_am`, `ticket_url`).
 vom englischen Frontmatter, siehe die Tabelle unter „Abgleich“). Die Modul-View rechnet daraus den Stand im
 Cockpit, in dieser Reihenfolge:
 
-1. **`erledigt` im Repo geht allem vor.** Erledigt wird eine Idee nur im Repo, nach der Umsetzung.
+1. **`erledigt` im Repo geht allem vor.** Von Hand gesetzt bleibt es, der Agent ändert die Datei nicht mehr. Kam es durch
+   „Erledigt“ im Cockpit, lässt es sich dort zurücknehmen; ohne frühere Entscheidung steht die Idee dann mit Tickets auf `planned`,
+   ohne auf `open` (was vorher galt, steht nirgends).
 2. **Sonst die geltende Entscheidung im Cockpit** (`wissen.idee.entscheidung`): die jüngste nicht zurückgenommene. Ein Wert,
    den das Manifest nicht mehr kennt, zählt nicht.
 3. **Ohne Entscheidung der Stand aus dem Repo.**
 
-Die Farbe: offen rot, nicht ausgereift gelb, geplant, verworfen und erledigt grün. Eine Idee, die im Repo schon `planned` war,
-als das Modul kam, ist nicht offen. Das Widget zählt genau die roten Zeilen.
+Eine geplante Idee steht auf **Umgesetzt?**, wenn alle ihre Tickets fertig sind und das letzte nach der geltenden Entscheidung
+fertig wurde ([„Ticketstatus“](#ticketstatus)). Fertig wird ein Ticket für den Agenten in dem Lauf, der es zuerst so sieht: beim
+Einschalten fragt das Cockpit deshalb auch nach Ideen, deren Tickets schon lange fertig sind.
+
+Die Farbe: offen rot, nicht ausgereift und „Umgesetzt?“ gelb, geplant, verworfen und erledigt grün. Eine Idee, die im Repo schon `planned` war,
+als das Modul kam, ist nicht offen. Das Widget zählt die roten Zeilen und „Umgesetzt?“.
 
 **Verzug:** Entscheidungskarte, die Marke „Geplant · Name“ und „Freigaben“ stimmen sofort, die liest das Cockpit selbst. Stand,
 Farbe, Widget, der Knopf „Ticket erzeugen“ und die Spalte „Ticket“ folgen mit dem nächsten Abgleich (höchstens rund 5 Minuten).
@@ -60,7 +66,7 @@ im Cockpit unter **Verwaltung → Module → Modul hinzufügen**:
 | Feld | Wert |
 | --- | --- |
 | Adresse | `https://github.com/Stefan39/cockpit-modul-wissen` |
-| Version | `0.5.0` |
+| Version | `0.6.0` |
 
 **Paket prüfen**, dann **Installation beantragen**. Wer freigibt, steht im
 [Admin-Handbuch des Cockpits](https://github.com/Stefan39/cockpit/blob/main/docs/handbuch/admin/module.md). Spätere Versionen
@@ -77,7 +83,7 @@ Unter **Verwaltung → Module** beim Modul „Wissen“ auf **Einrichten**:
 3. **Token erzeugen.** Es erscheint **genau einmal**, gilt nur für das Modul „Wissen“ und hat genau die Rechte, die der Agent
    braucht (`vorgang_lesen`, `modul_schreiben`). Die Anmeldung darf dafür höchstens 15 Minuten alt sein. Der Betriebs-Admin
    kann das immer; die Betreuung braucht bei diesem Fachmodul seine Freigabe „Lesen und entscheiden“ (Verwaltung → Betreuung).
-4. **Passwort der Datenbankrolle** `wissen_agent` (sie liest und schreibt nur `wissen.idee` und `wissen.meldung`, kein
+4. **Passwort der Datenbankrolle** `wissen_agent` (sie liest und schreibt nur `wissen.idee`, `wissen.meldung` und `wissen.ticket`, kein
    `DELETE`, nichts in `cockpit`) auf dem Server setzen:
 
    ```bash
@@ -104,9 +110,24 @@ einen Link außerhalb davon, lehnt das Cockpit ihn ab, und der Auftrag bleibt au
 ein, bevor jemand das erste Ticket erzeugt.
 
 Ein eigenes Repo (Fork) braucht es dafür nicht mehr. Haben Sie für eine andere Domain früher einen installiert, übernehmen Sie
-dort den Stand 0.5.0: der Installer ersetzt nur ein Modul mit derselben `quelle`.
+dort den Stand 0.6.0: der Installer ersetzt nur ein Modul mit derselben `quelle`.
+
+## Von 0.5.0 auf 0.6.0
+
+Neu in 0.6.0: die Entscheidung „Erledigt“ und, auf Wunsch, der [Ticketstatus](#ticketstatus) mit der Frage „Umgesetzt?“. Ideen,
+Entscheidungen und Aufträge bleiben unverändert, ebenso Token und Passwort der Datenbankrolle.
+
+1. **Sicherung der Datenbank** anlegen. Zurück auf 0.5.0 führt nur sie.
+2. **Zuerst das Modul aktualisieren** (Version `0.6.0`), dann gleich die Vorlage tauschen, wie unter
+   [„Von 0.4.0 auf 0.5.0“](#von-040-auf-050), Schritte 3 bis 8. Die alte Vorlage läuft bis dahin weiter, kennt aber „Erledigt“
+   nicht: **vor dem Tausch niemanden „Erledigt“ wählen lassen.** Sie hielte eine frühere Entscheidung für zurückgenommen und setzte
+   die Idee im Repo vorübergehend auf offen.
+3. Der Ticketstatus ist ab Werk aus. Einschalten: [„Ticketstatus“](#ticketstatus).
 
 ## Von 0.4.0 auf 0.5.0
+
+Sie können dabei gleich 0.6.0 installieren.
+
 
 Neu in 0.5.0: das Schreiben über einen geprüften Branch und das Format `wissensbasis` ([„Schreibweg“](#schreibweg)), Meldungen, die
 wiederholt werden, bis das Cockpit sie annimmt ([„Meldungen“](#meldungen)), und „Tickets im Repo“ auf der Detailseite. Ideen,
@@ -240,7 +261,7 @@ einsetzen); in n8n wird nur der Workflow getauscht. `<postgres-dienst>` steht f�
    docker exec <postgres-container> rm /tmp/installer.sql
    rm installer.sql
    ```
-5. Version 0.5.0 installieren wie oben unter „Installieren“. Bis zum ersten Lauf der neuen Vorlage zeigt die Liste den Stand aus
+5. Version 0.6.0 installieren wie oben unter „Installieren“. Bis zum ersten Lauf der neuen Vorlage zeigt die Liste den Stand aus
    dem Repo und keine Ticket-Links. Der Agent bekommt von der API nur die 500 jüngsten geltenden Entscheidungen und die 500
    jüngsten erledigten Aufträge: ältere Entscheidungen und Ticket-Links, die die alten Views zeigten, kommen nicht mit.
 6. Unter Verwaltung → Module → Einrichten die „Domain des Ticketsystems“ prüfen und die Vorlage herunterladen. In n8n neu
@@ -280,6 +301,25 @@ einsetzen); in n8n wird nur der Workflow getauscht. `<postgres-dienst>` steht f�
      "REVOKE ALL ON wissen.idee, wissen._migration FROM cockpit; REVOKE ALL ON SCHEMA wissen FROM cockpit;"
    ```
 
+## Ticketstatus
+
+Freiwillig, nur mit Jira Cloud. Der Agent fragt dann in jedem Lauf den Status der Tickets ab, die in den Dateien offener und
+geplanter Ideen stehen (eine Anfrage, nur das Feld `status`), und legt ihn in `wissen.ticket` ab. Idee und Repo ändert er dabei nicht.
+
+1. In Jira ein API-Token anlegen, das nur lesen darf (`read:jira-work`), am besten für ein eigenes Konto. Es sieht nur die Projekte
+   seines Kontos.
+2. In n8n den Zugang `Jira wissen-sync` anlegen (Basic Auth: E-Mail-Adresse des Kontos und Token). Ein vorhandener Zugang des Moduls
+   „Tickets“ für dieselbe Jira-Seite geht auch.
+3. Im Knoten „Einstellungen“ `jiraCloudId` eintragen; sie steht unter `https://<ihre-seite>.atlassian.net/_edge/tenant_info`.
+4. Im Knoten **„Tickets in Jira lesen“** den Zugang wählen und den Knoten **einschalten** (er ist in der Vorlage abgeschaltet).
+
+Ausschalten: `jiraCloudId` leeren (nur den Knoten abzuschalten zählt als Störung). Der zuletzt gesehene Status bleibt dann stehen.
+
+Antwortet Jira nicht oder lehnt es den Zugang ab, bleibt der letzte Stand und der Lauf grün; der Grund steht im Log von n8n. Nach
+24 Stunden kommt einmal die Meldung „Ticketstatus nicht abrufbar“. Zeigt Jira dem Zugang kein einziges der Tickets, zählt auch das als
+Störung. Eine Cloud-ID mit falscher Form beendet den Lauf rot, nachdem die Ideen abgeglichen sind. Umgekehrt läuft die Abfrage zuletzt:
+Endet der Lauf vorher rot (etwa „Schreiben gestört“), bleibt auch der Ticketstatus stehen, bis das behoben ist.
+
 ## Abgleich (n8n-Vorlage `wissen-sync`)
 
 Der Agent ist ein n8n-Workflow: `vorlagen/wissen-sync.n8n.json`. Er läuft **alle 5 Minuten** und auf Anstoß über den
@@ -304,7 +344,7 @@ Was wohin geht:
 | neue Datei im Repo | Zeile; Ereignis „Neue Idee“, wenn ihr Status `open` ist (eine Datei mit `planned` oder `done` wartet auf nichts). **Erster Lauf** (`wissen.idee` ganz leer, etwa beim Anbinden eines bestehenden Repos): keine Ereignisse für Repo-Dateien, Erfassungen melden weiter |
 | neue Datei am Pfad einer gelöschten Idee | eine neue Idee mit eigener Kennung (`<slug>-2` …), ohne die Entscheidungen der alten. Nur mit der `cockpit_id` der alten Idee im Frontmatter wird die alte Zeile wiederbelebt |
 | Entscheidung im Cockpit | `status` und `updated` in der Datei, Eintrag im Abschnitt `## Verlauf` mit Zeitpunkt, Wert, Person und Begründung als Zitat; bei „Nicht ausgereift“ Ereignis an den Ersteller, wenn die Idee aus einer Erfassung stammt |
-| Entscheidung im Cockpit zurückgenommen | Eintrag `- <Zeitpunkt> · Entscheidung zurückgenommen`, dann die wieder geltende Entscheidung (Status wie sie) oder, wenn keine mehr gilt, Status `open` |
+| Entscheidung im Cockpit zurückgenommen | Eintrag `- <Zeitpunkt> · Entscheidung zurückgenommen`, dann die wieder geltende Entscheidung (Status wie sie) oder, wenn keine mehr gilt, Status `open` (nach „Erledigt“ mit Tickets `planned`) |
 | erledigter Auftrag „Ticket erzeugen“ | Schlüssel in das Frontmatter `tickets` der Datei, siehe „Ticketschlüssel“ |
 | Statuswechsel oder Text im Repo | nur die Zeile in `wissen.idee`; das Cockpit selbst schreibt der Agent nie |
 | Datei im Repo gelöscht | Zeile markiert (`geloescht_am`, `geloescht_von = wissen-sync`), nie gelöscht |
@@ -318,7 +358,7 @@ Status im Repo englisch, im Cockpit deutsch. Gelesen wird in beiden Formaten das
 | geplant | `planned`, `active` | `planned` | `planned` |
 | nicht ausgereift | `immature`, `draft` | `immature` | `draft` |
 | verworfen | `rejected`, `dropped` | `rejected` | `dropped` |
-| erledigt | `done`, `superseded`, `archived` | nie | nie |
+| erledigt | `done`, `superseded`, `archived` | `done` | `done` |
 
 Im Format `wissensbasis` bekommt eine neue Datei genau `title`, `type`, `status`, `area: unsortiert`, `summary`, `tags` (der
 gewählte Bereich; bei „Sonstiges“ entfällt das Feld), `created`, `updated` und `source: "cockpit:erfassung-<nr>"`, also weder
@@ -524,8 +564,9 @@ ein (Workflow → Settings → Error workflow), der fehlgeschlagene Ausführunge
    | --- | --- |
    | „Schreib-Branch lesen“, „Forgejo Ordner lesen“, „Datei lesen“, „Forgejo schreiben“ | `Forgejo wissen-sync` |
    | „Erfassungen lesen“, „Entscheidungen lesen“, „Aufträge lesen“, „Quittieren“, „Ereignis senden“ | `Cockpit wissen-sync` |
-   | „Ideen lesen“, „Rückmeldung speichern“, „Idee speichern“, „Meldungen lesen“, „Ergebnis festhalten“ | `Cockpit DB wissen-sync` |
+   | „Ideen lesen“, „Rückmeldung speichern“, „Idee speichern“, „Meldungen lesen“, „Ergebnis festhalten“, „Tickets lesen“, „Ticketstatus speichern“ | `Cockpit DB wissen-sync` |
    | „Jetzt abgleichen“ | `Webhook wissen-sync` |
+   | „Tickets in Jira lesen“ (ab Werk aus) | `Jira wissen-sync`, nur für den [Ticketstatus](#ticketstatus) |
 
    Wird die Vorlage ein zweites Mal in dieselbe
    n8n-Instanz importiert (zweites Repo), im Knoten „Jetzt abgleichen“ Pfad (`wissen-sync-jetzt`) und Webhook-ID ändern —

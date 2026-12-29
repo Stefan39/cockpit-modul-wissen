@@ -48,6 +48,7 @@ const PLAN = "$('Plan').item.json";
 const VOLL = { response: { response: { fullResponse: true, neverError: true } } };
 const FORGEJO = { httpHeaderAuth: { name: 'Forgejo wissen-sync' } };
 const COCKPIT = { httpHeaderAuth: { name: 'Cockpit wissen-sync' } };
+const JIRA = { httpBasicAuth: { name: 'Jira wissen-sync' } };
 const DATENBANK = { postgres: { name: 'Cockpit DB wissen-sync' } };
 
 /**
@@ -89,11 +90,12 @@ function zuweisungen(felder) {
 
 const NOTIZ = `## Wissen-Abgleich (wissen-sync)
 
-Gleicht \`ideen/*.md\` im Forgejo-Repo mit dem Cockpit-Modul „Wissen“ (ab 0.5.0) ab: alle 5 Minuten und per POST auf den Webhook „Jetzt abgleichen“. Schlüssel erzeugter Tickets landen im Frontmatter \`tickets\`.
+Gleicht \`ideen/*.md\` im Forgejo-Repo mit dem Cockpit-Modul „Wissen“ (ab 0.6.0) ab: alle 5 Minuten und per POST auf den Webhook „Jetzt abgleichen“. Schlüssel erzeugter Tickets landen im Frontmatter \`tickets\`.
 
 **Vor dem Aktivieren:**
 1. Knoten „Einstellungen“: Adressen von Forgejo und Cockpit, Repo \`owner/name\`, Zweig, E-Mail des Commit-Autors. \`schreiben\`: \`direkt\` auf den Zweig, \`branch\` auf \`schreibBranch\` (ein Prüfworkflow im Repo übernimmt), \`aus\` nur lesen. \`format\`: \`standard\` oder \`wissensbasis\`.
 2. Zugänge (Credentials) anlegen und in den Knoten auswählen: \`Forgejo wissen-sync\`, \`Cockpit wissen-sync\`, \`Cockpit DB wissen-sync\`, \`Webhook wissen-sync\`.
+3. Nur für die Prüfung des Ticketstatus: \`jiraCloudId\` eintragen, Zugang \`Jira wissen-sync\` anlegen und den Knoten „Tickets in Jira lesen“ einschalten.
 
 Was jeder Zugang darf und wie ein Konflikt gelöst wird: \`docs/handbuch/betreuer/wissen.md\` im Modul-Repo.
 
@@ -101,9 +103,9 @@ Die Logik steht in den Code-Knoten „Dateien“ und „Plan“ und wird mit \`n
 
 /** Baut die Vorlage als Text (JSON, zwei Leerzeichen Einzug, Zeilenende am Schluss). */
 export function vorlageBauen() {
-  /** @type {{ name: string, type: string, typeVersion: number, position: [number, number], parameters: Record<string, unknown>, id?: string, credentials?: Record<string, unknown>, executeOnce?: boolean, alwaysOutputData?: boolean, onError?: string, webhookId?: string }[]} */
+  /** @type {{ name: string, type: string, typeVersion: number, position: [number, number], parameters: Record<string, unknown>, id?: string, credentials?: Record<string, unknown>, executeOnce?: boolean, disabled?: boolean, alwaysOutputData?: boolean, onError?: string, webhookId?: string }[]} */
   const knoten = [
-    { name: 'Notiz', type: 'n8n-nodes-base.stickyNote', typeVersion: 1, position: [-260, -420], parameters: { content: NOTIZ, width: 620, height: 380 } },
+    { name: 'Notiz', type: 'n8n-nodes-base.stickyNote', typeVersion: 1, position: [-260, -460], parameters: { content: NOTIZ, width: 620, height: 420 } },
     { name: 'Alle 5 Minuten', type: 'n8n-nodes-base.scheduleTrigger', typeVersion: 1.2, position: [-200, 0], parameters: { rule: { interval: [{ field: 'minutes', minutesInterval: 5 }] } } },
     {
       name: 'Jetzt abgleichen',
@@ -128,6 +130,7 @@ export function vorlageBauen() {
         ['e6', 'schreiben', 'direkt'],
         ['e7', 'schreibBranch', 'chat/cockpit-ideen'],
         ['e8', 'format', 'standard'],
+        ['e9', 'jiraCloudId', ''],
       ]),
     },
     // Vor dem Ordner: wird der Branch gerade übernommen, sieht der Lauf ihn noch oder schon den neuen Stand. Nur im Weg
@@ -326,6 +329,26 @@ export function vorlageBauen() {
     // Zuunterst, damit ein falsches Token beim Melden keine andere Störung verdeckt.
     { name: 'Meldefehler', type: 'n8n-nodes-base.code', typeVersion: 2, position: [1800, 1000], executeOnce: true, parameters: { jsCode: codeKnoten('meldefehler.js', false) } },
     { name: 'Melden gestört', type: 'n8n-nodes-base.stopAndError', typeVersion: 1, position: [2020, 1000], parameters: { errorMessage: '={{ $json.meldung }}' } },
+    // Der Ticketstatus zuletzt: was hier scheitert, hält den Abgleich der Ideen nicht auf.
+    { name: 'Tickets lesen', type: 'n8n-nodes-base.postgres', typeVersion: 2.6, position: [1800, 1180], executeOnce: true, parameters: { operation: 'executeQuery', query: lesen('vorlagen/sql/tickets-lesen.sql'), options: {} }, credentials: DATENBANK },
+    { name: 'Ticketabfrage', type: 'n8n-nodes-base.code', typeVersion: 2, position: [2020, 1180], parameters: { jsCode: codeKnoten('ticketabfrage.js', false) } },
+    {
+      name: 'Tickets in Jira lesen',
+      type: 'n8n-nodes-base.httpRequest',
+      typeVersion: 4.2,
+      position: [2240, 1180],
+      // Ab Werk aus: ohne Jira braucht es dann auch keinen Zugang. 1000 Tickets je Anfrage erlaubt Jira nur, solange `fields`
+      // ausschließlich einwertige Felder nennt, sonst 100.
+      disabled: true,
+      parameters: {
+        ...httpPost(`=https://api.atlassian.com/ex/jira/{{ ${E}.jiraCloudId }}/rest/api/3/issue/bulkfetch`, "JSON.stringify({ issueIdsOrKeys: $json.schluessel, fields: ['status'] })", { ...VOLL, timeout: 30000 }),
+        genericAuthType: 'httpBasicAuth',
+      },
+      credentials: JIRA,
+      onError: 'continueRegularOutput',
+    },
+    { name: 'Ticketstatus', type: 'n8n-nodes-base.code', typeVersion: 2, position: [2460, 1180], parameters: { jsCode: codeKnoten('ticketstatus.js', true) } },
+    { name: 'Ticketstatus speichern', type: 'n8n-nodes-base.postgres', typeVersion: 2.6, position: [2680, 1180], parameters: { operation: 'executeQuery', query: lesen('vorlagen/sql/ticketstatus-speichern.sql'), options: { queryReplacement: '={{ $json.ticketstatus_base64 }}' } }, credentials: DATENBANK },
   ];
   knoten.forEach((k, i) => {
     k.id = `wissen-sync-${String(i + 1).padStart(2, '0')}`;
@@ -344,7 +367,7 @@ export function vorlageBauen() {
     'Ideen lesen': nach('Erfassungen lesen'),
     'Erfassungen lesen': nach('Entscheidungen lesen'),
     'Entscheidungen lesen': nach('Aufträge lesen'),
-    'Aufträge lesen': nach(['Plan', 'Meldungen lesen', 'Schreibfehler', 'Aufträge gescheitert?', 'Meldefehler']),
+    'Aufträge lesen': nach(['Plan', 'Meldungen lesen', 'Schreibfehler', 'Aufträge gescheitert?', 'Meldefehler', 'Tickets lesen']),
     'Aufträge gescheitert?': nach('Aufträge gestört', null),
     Plan: nach(['Rückmeldung speichern', 'Mit Commit?']),
     'Mit Commit?': nach('Forgejo schreiben', 'Idee speichern'),
@@ -358,6 +381,10 @@ export function vorlageBauen() {
     'Meldungen lesen': nach('Ereignisse aufteilen'),
     'Ereignisse aufteilen': nach('Ereignis senden'),
     'Ereignis senden': nach('Ergebnis festhalten'),
+    'Tickets lesen': nach('Ticketabfrage'),
+    Ticketabfrage: nach('Tickets in Jira lesen'),
+    'Tickets in Jira lesen': nach('Ticketstatus'),
+    Ticketstatus: nach('Ticketstatus speichern'),
   };
 
   const workflow = {

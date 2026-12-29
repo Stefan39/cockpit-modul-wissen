@@ -25,4 +25,15 @@ VALUES
   ('backup-bericht', 'ideen/backup-bericht.md', 'Wöchentlicher Bericht über Sicherungen',
    'Eine kurze Übersicht, welche Sicherungen gelaufen sind.',
    'betrieb', 'erledigt', '- 2026-10-01T09:00:00.000Z · Entscheidung: geplant · Erika Beispiel',
-   'DEMO-3', now() - interval '60 days', now() - interval '3 days');
+   'DEMO-3', now() - interval '60 days', now() - interval '3 days'),
+  ('glossar', 'ideen/glossar.md', 'Glossar der wichtigsten Begriffe',
+   'Begriffe an einer Stelle erklären und verlinken.',
+   'produkt', 'geplant', '- 2026-12-05T09:00:00.000Z · Entscheidung: geplant · Erika Beispiel',
+   'DEMO-21, DEMO-22', now() - interval '30 days', now() - interval '10 days');
+
+INSERT INTO wissen.ticket (schluessel, status, fertig, fertig_seit, geprueft_am)
+VALUES
+  ('DEMO-12', 'Fertig', true, now() - interval '8 days', now()),
+  ('DEMO-15', 'In Arbeit', false, NULL, now()),
+  ('DEMO-21', 'Fertig', true, now() - interval '4 days', now()),
+  ('DEMO-22', 'Fertig', true, now() - interval '1 day', now());

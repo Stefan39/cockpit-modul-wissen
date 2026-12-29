@@ -111,11 +111,11 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
       await installieren();
       await idee(pool, 'a-offen', { titel: 'Erste Idee' });
       expect(await modulZeile()).toEqual([
-        { version: 1, aktiv: true, paket_version: '0.5.0', view_schema: 'wissen', herkunft: `github.com/Stefan39/cockpit-modul-wissen@${COMMIT}` },
+        { version: 1, aktiv: true, paket_version: '0.6.0', view_schema: 'wissen', herkunft: `github.com/Stefan39/cockpit-modul-wissen@${COMMIT}` },
       ]);
       const gebucht = await pool.query('SELECT version, herkunft, angewendet_von FROM wissen._migration ORDER BY version');
-      expect(gebucht.rows).toEqual([1, 2, 3, 4].map((version) => ({ version, herkunft: `github.com/Stefan39/cockpit-modul-wissen@${COMMIT}`, angewendet_von: 'wissen_modul' })));
-      for (const datei of ['0001_idee', '0002_abgleich', '0003_rueckmeldung', '0004_meldung']) {
+      expect(gebucht.rows).toEqual([1, 2, 3, 4, 5].map((version) => ({ version, herkunft: `github.com/Stefan39/cockpit-modul-wissen@${COMMIT}`, angewendet_von: 'wissen_modul' })));
+      for (const datei of ['0001_idee', '0002_abgleich', '0003_rueckmeldung', '0004_meldung', '0005_ticketstatus']) {
         const client = await pool.connect();
         try {
           await expect(client.query(readFileSync(`sql/wissen/${datei}.sql`, 'utf8'))).rejects.toThrow(/schon eingespielt/);
@@ -135,7 +135,7 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
       await installieren();
       await idee(pool, 'a-offen');
       expect((await inhalte(instanz.leser as pg.Pool, 'wissen')).map((zeilen) => zeilen.length)).toEqual([1, 1]);
-      for (const tabelle of ['idee', 'meldung', '_migration']) {
+      for (const tabelle of ['idee', 'meldung', 'ticket', '_migration']) {
         await expect(instanz.leser.query(`SELECT * FROM wissen.${tabelle}`)).rejects.toThrow(/permission denied/);
       }
       const eigner = await pool.query<{ viewname: string; viewowner: string }>("SELECT viewname, viewowner FROM pg_views WHERE viewname LIKE 'v_modul_wissen_%' ORDER BY 1");
@@ -145,7 +145,7 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
     it('die Agentenrolle bekommt genau die Rechte, die die Anweisungen der Vorlage brauchen', async () => {
       await installieren();
       expect(await passwortPruefwert()).toEqual({ rolpassword: null, rolcanlogin: false });
-      expect(readdirSync('vorlagen/sql').sort()).toEqual(['idee-speichern.sql', 'ideen-lesen.sql', 'meldung-festhalten.sql', 'meldungen-lesen.sql', 'rueckmeldung-speichern.sql']);
+      expect(readdirSync('vorlagen/sql').sort()).toEqual(['idee-speichern.sql', 'ideen-lesen.sql', 'meldung-festhalten.sql', 'meldungen-lesen.sql', 'rueckmeldung-speichern.sql', 'tickets-lesen.sql', 'ticketstatus-speichern.sql']);
       const agent = await instanz.agentZugang();
       const rechte = await pool.query<{ objekt: string; rechte: string }>(
         `SELECT n.nspname || '.' || c.relname AS objekt, string_agg(p.recht, ',' ORDER BY p.stelle) AS rechte
@@ -157,7 +157,7 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
                      ELSE has_table_privilege('wissen_agent', c.oid, p.recht) END
           GROUP BY 1 ORDER BY 1`,
       );
-      expect(rechte.rows).toEqual(['wissen.idee', 'wissen.meldung'].map((objekt) => ({ objekt, rechte: 'SELECT,INSERT,UPDATE' })));
+      expect(rechte.rows).toEqual(['wissen.idee', 'wissen.meldung', 'wissen.ticket'].map((objekt) => ({ objekt, rechte: 'SELECT,INSERT,UPDATE' })));
       for (const sql of ['DELETE FROM wissen.idee', 'DELETE FROM wissen.meldung', 'SELECT id FROM cockpit."user"', 'CREATE TABLE wissen.fremd (x int)', 'SELECT * FROM wissen.v_modul_wissen_idee']) {
         await expect(agent.query(sql)).rejects.toThrow(/permission denied/);
       }
@@ -283,7 +283,7 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
       ]);
       expect(await modulZeile()).toEqual([
         expect.objectContaining({ version: 1, aktiv: false, view_schema: null }),
-        expect.objectContaining({ version: 2, aktiv: true, paket_version: '0.5.0', view_schema: 'wissen' }),
+        expect.objectContaining({ version: 2, aktiv: true, paket_version: '0.6.0', view_schema: 'wissen' }),
       ]);
       dateien.set('ideen/neu-danach.md', ideenDatei('neu danach'));
       await erfassen('Noch eine');

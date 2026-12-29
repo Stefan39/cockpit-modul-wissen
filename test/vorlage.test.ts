@@ -89,6 +89,7 @@ describe('Vorlage wissen-sync', () => {
       }
     }
     expect([...genutzt].sort()).toEqual([
+      'httpBasicAuth:Jira wissen-sync',
       'httpHeaderAuth:Cockpit wissen-sync',
       'httpHeaderAuth:Forgejo wissen-sync',
       'httpHeaderAuth:Webhook wissen-sync',
@@ -106,7 +107,7 @@ describe('Vorlage wissen-sync', () => {
     expect(text).not.toMatch(/cpk_|jacomeit|Bearer |token [A-Za-z0-9]/i);
     const adressen = text.match(/https?:\/\/[^\s"'`)]+/g) ?? [];
     for (const adresse of adressen) {
-      expect(adresse).toMatch(/^https:\/\/(forgejo|cockpit)\.example(\/|$)/);
+      expect(adresse).toMatch(/^https:\/\/((forgejo|cockpit)\.example|api\.atlassian\.com)(\/|$)/);
     }
     const felder = (knoten('Einstellungen').parameters.assignments as { assignments: { name: string; value: string }[] }).assignments;
     expect(Object.fromEntries(felder.map((f) => [f.name, f.value]))).toEqual({
@@ -118,6 +119,7 @@ describe('Vorlage wissen-sync', () => {
       schreiben: 'direkt',
       schreibBranch: 'chat/cockpit-ideen',
       format: 'standard',
+      jiraCloudId: '',
     });
   });
 
@@ -135,6 +137,15 @@ describe('Vorlage wissen-sync', () => {
     for (const name of ['Erfassungen lesen', 'Entscheidungen lesen', 'Aufträge lesen', 'Meldungen lesen']) {
       expect(knoten(name).executeOnce).toBe(true);
     }
+  });
+
+  it('Jira ist ab Werk aus: Knoten abgeschaltet, keine Cloud-ID; gelesen wird nur der Status', () => {
+    const jira = workflow.nodes.find((k) => k.name === 'Tickets in Jira lesen') as (Knoten & { disabled?: boolean }) | undefined;
+    expect(jira?.disabled).toBe(true);
+    expect(jira?.credentials).toEqual({ httpBasicAuth: { name: 'Jira wissen-sync' } });
+    expect(String(jira?.parameters.jsonBody)).toContain("fields: ['status']");
+    expect(knoten('Tickets lesen').parameters.query).toBe(readFileSync('vorlagen/sql/tickets-lesen.sql', 'utf8'));
+    expect(knoten('Ticketstatus speichern').parameters.query).toBe(readFileSync('vorlagen/sql/ticketstatus-speichern.sql', 'utf8'));
   });
 
   it('schreibt nacheinander: ein Commit je Anfrage, zwei Sekunden Abstand', () => {

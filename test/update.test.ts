@@ -1,5 +1,5 @@
 /**
- * Update von 0.3.0 und 0.4.0 (`fixtures/`, Commits f5eefbd und f69aa93) über den echten Installer des Kerns, die Einstellung `ticketsystem`
+ * Update von 0.3.0, 0.4.0 und 0.5.0 (`fixtures/`, Commits f5eefbd, f69aa93 und ca216a4) über den echten Installer des Kerns, die Einstellung `ticketsystem`
  * und die Token für den Agenten: an das Modul gebunden (Verwaltung → Module → Einrichten) und vom Server-Kommando.
  *
  * Läuft nur mit `TEST_DATABASE_URL` (Name endet auf `_test`).
@@ -64,7 +64,7 @@ describe.skipIf(!testDatenbankUrl)('Update, Einstellung und Token (echte Datenba
     await vorlageLaufen(vorlage, { dateien, api, agent });
   }
 
-  describe.each(['0.3.0', '0.4.0'])('von %s', (version) => {
+  describe.each(['0.3.0', '0.4.0', '0.5.0'])('von %s', (version) => {
     const wurzel = `test/fixtures/${version}`;
     const alteVorlage = vorlageAus(wurzel);
 
@@ -120,9 +120,12 @@ describe.skipIf(!testDatenbankUrl)('Update, Einstellung und Token (echte Datenba
       await installieren();
 
       expect(await zeilen()).toEqual(vorher);
-      expect((await pool.query('SELECT paket_version FROM cockpit.modul WHERE kennung = $1 AND aktiv', [KENNUNG])).rows).toEqual([{ paket_version: '0.5.0' }]);
+      expect((await pool.query('SELECT paket_version FROM cockpit.modul WHERE kennung = $1 AND aktiv', [KENNUNG])).rows).toEqual([{ paket_version: '0.6.0' }]);
       expect((await seite(instanz, '/module/wissen/geplant')).html).toContain(`href="${LINK}"`);
-      expect(await tickets()).toEqual([]);
+      const meldungen = async (): Promise<unknown[]> => (await pool.query('SELECT * FROM wissen.meldung ORDER BY schluessel')).rows;
+      const gemeldet = await meldungen();
+      // 0.5.0 füllt `tickets` schon selbst.
+      expect(await tickets()).toEqual(version === '0.5.0' ? [{ id: 'geplant', tickets: 'ABC-7' }] : []);
       // Passwort und Token gelten weiter. Eine neue Verbindung: der Pool könnte noch eine von vor dem Update halten.
       const frisch = new pg.Client({ connectionString: agent.options.connectionString });
       await frisch.connect();
@@ -132,10 +135,10 @@ describe.skipIf(!testDatenbankUrl)('Update, Einstellung und Token (echte Datenba
       } finally {
         await frisch.end();
       }
-      // Der erste Lauf füllt nur `tickets`: keine Idee wird jünger (und so wieder zur Aufgabe), nichts wird gemeldet.
+      // Der erste Lauf füllt höchstens `tickets`: keine Idee wird jünger (und so wieder zur Aufgabe), nichts wird gemeldet.
       expect(await zeilen()).toEqual(vorher);
       expect(await tickets()).toEqual([{ id: 'geplant', tickets: 'ABC-7' }]);
-      expect((await pool.query('SELECT 1 FROM wissen.meldung')).rowCount).toBe(0);
+      expect(await meldungen()).toEqual(gemeldet);
       expect([...dateien]).toEqual(repo);
     });
 

@@ -10,7 +10,7 @@ Das Modul bringt drei eigene Rechte mit:
 | Recht | Erlaubt |
 | --- | --- |
 | `wissen.ideen_erfassen` („Ideen erfassen“) | Knopf und Formular „Idee erfassen“ |
-| `wissen.ideen_entscheiden` („Über Ideen entscheiden“) | Planen, „Nicht ausgereift“, Verwerfen, Zurücknehmen; Aufgaben unter „Freigaben“; das Widget „Ideen warten auf Entscheidung“; die Meldung „Neue Idee wartet auf Entscheidung“ |
+| `wissen.ideen_entscheiden` („Über Ideen entscheiden“) | Planen, „Nicht ausgereift“, Verwerfen, „Erledigt“, Zurücknehmen; Aufgaben unter „Freigaben“; das Widget „Ideen warten auf Entscheidung“; die Meldung „Neue Idee wartet auf Entscheidung“ |
 | `wissen.ticket_erzeugen` („Ticket erzeugen“) | Knopf „Ticket erzeugen“ an geplanten Ideen und den Auftrag zurückziehen |
 
 - **Betriebs-Admins** haben alle drei Rechte, ohne eigene Rolle.
@@ -57,6 +57,7 @@ Erfassung noch im Kasten steht: dann erscheint die Idee trotzdem in der Liste, u
 | Idee zur Überarbeitung zurück | Achtung | der Ersteller der Idee, wenn er ein Konto hat |
 | Konflikt im Abgleich der Ideen | Störung | alle, die das Modul sehen |
 | Ideen konnten nicht gespeichert werden | Störung | alle, die das Modul sehen |
+| Ticketstatus nicht abrufbar | Störung | alle, die das Modul sehen |
 
 Achtung und Störung stehen 7 Tage in der Glocke; über Verwaltung → Kanäle lassen sie sich zusätzlich an Mail, Slack oder
 Telegram leiten. Kanäle nennen nur die Art der Meldung, nie den Titel der Idee.
@@ -71,6 +72,9 @@ auf die Übernahme. Bis dahin kommt nichts Neues aus dem Cockpit ins Repo; verlo
 Liegt es an einem Text aus dem Cockpit, etwa einem Passwort in einer Begründung, können Sie selbst helfen: die Entscheidung
 zurücknehmen (mit dem Recht „Über Ideen entscheiden“) oder die Erfassung **verwerfen**. Neu entscheiden oder erfassen Sie erst, wenn
 Ihr Betreuer die abgelehnte Änderung im Repo entfernt hat.
+
+**Ticketstatus nicht abrufbar:** Jira antwortet seit über 24 Stunden nicht oder lehnt den Zugang ab. Die Ideen werden weiter
+abgeglichen, nur die Frage „Umgesetzt?“ bleibt aus. Geben Sie Ihrem Betreuer Bescheid.
 
 Ist das Cockpit kurz nicht erreichbar, kommt eine Meldung mit einem der nächsten Abgleiche. In seltenen Fällen kommt sie doppelt an.
 

@@ -1562,3 +1562,76 @@ describe('Branch steht zu lange (COPI-281)', () => {
     expect(branchHaengt(undefined, JETZT)).toEqual({ meldung: null, hinweis: expect.any(String) as string });
   });
 });
+
+describe.each(['standard', 'wissensbasis'] as const)('Entscheidung „erledigt“, Format %s', (format) => {
+  const GEPLANT = '2026-12-10T08:00:00.000Z';
+  const ERLEDIGT = '2026-12-16T09:30:00.000Z';
+  const start = (felder: Record<string, string>, teil: Partial<Eingabe> = {}): Eingabe => {
+    const vorher = eingabe({ format, repoDateien: [datei('ideen/suche.md', ideeText({ title: 'Suche', ...felder }))] });
+    return { ...anwenden(vorher, planen(vorher)), ...teil };
+  };
+  const status = (stand: Eingabe): unknown => frontmatterLesen(stand.repoDateien[0]?.inhalt ?? '').daten.status;
+  const verlauf = (stand: Eingabe): string => (stand.repoDateien[0]?.inhalt ?? '').split('## Verlauf')[1]?.trim() ?? '';
+
+  it('schreibt done und den Eintrag, danach nichts mehr', () => {
+    const { erster, zweiter, danach } = zweimal(start({ status: 'planned', tickets: '[ABC-1]' }, { entscheidungen: [entscheidung('suche', 'erledigt', null, ERLEDIGT)] }));
+    expect([status(danach), verlauf(danach)]).toEqual(['done', `- ${ERLEDIGT} · Entscheidung: erledigt · Erika Beispiel`]);
+    expect(erster.commits[0]?.nachricht).toMatch(/^wissen\(ideen\): „Suche“ erledigt\n\nWarum: /);
+    expect(erster.ereignisse).toEqual([]);
+    nichtsZuTun(zweiter);
+  });
+
+  it('zurückgenommen: die frühere Entscheidung gilt wieder', () => {
+    const geplant = entscheidung('suche', 'geplant', null, GEPLANT);
+    const eins = zweimal(start({ status: 'open' }, { entscheidungen: [geplant] })).danach;
+    const zwei = zweimal({ ...eins, entscheidungen: [entscheidung('suche', 'erledigt', null, ERLEDIGT)] }).danach;
+    expect(status(zwei)).toBe('done');
+    const { zweiter, danach } = zweimal({ ...zwei, entscheidungen: [geplant] });
+    expect(status(danach)).toBe('planned');
+    nichtsZuTun(zweiter);
+  });
+
+  it.each([
+    ['mit Tickets wieder geplant', { status: 'planned', tickets: '[ABC-1]' }, 'planned'],
+    ['ohne Tickets offen', { status: 'planned' }, 'open'],
+  ])('zurückgenommen, ohne frühere Entscheidung im Cockpit: %s', (_, felder, soll) => {
+    const eins = zweimal(start(felder, { entscheidungen: [entscheidung('suche', 'erledigt', null, ERLEDIGT)] })).danach;
+    const { zweiter, danach } = zweimal({ ...eins, entscheidungen: [] });
+    expect([status(danach), verlauf(danach).split('\n').at(-1)]).toEqual([soll, `- ${JETZT} · Entscheidung zurückgenommen`]);
+    nichtsZuTun(zweiter);
+  });
+
+  it('über den Branch: nach der Rücknahme gleich neu entschieden ist kein Konflikt', () => {
+    let stand = zweimal(start({ status: 'planned', tickets: '[ABC-1]' }, { entscheidungen: [entscheidung('suche', 'erledigt', null, ERLEDIGT)] })).danach;
+    const geschrieben = planen({ ...stand, schreibweg: 'branch', entscheidungen: [] });
+    expect(geschrieben.commits).toHaveLength(1);
+    // Der Branch ist übernommen, die Zeile noch alt, und im Cockpit gilt schon das nächste.
+    stand = { ...anwenden(stand, { ...geschrieben, upserts: [] }), schreibweg: 'branch', entscheidungen: [entscheidung('suche', 'verworfen', 'Doch nicht.', '2026-12-16T11:00:00.000Z')] };
+    const plan = planen(stand);
+    expect([plan.konflikte, plan.commits]).toEqual([[], []]);
+    expect(planen(anwenden(stand, plan)).commits).toHaveLength(1);
+  });
+
+  it.each(['superseded', 'archived'])('nach „erledigt“ von Hand auf %s gesetzt: die Rücknahme ändert die Datei nicht', (wort) => {
+    const eins = zweimal(start({ status: 'planned', tickets: '[ABC-1]' }, { entscheidungen: [entscheidung('suche', 'erledigt', null, ERLEDIGT)] })).danach;
+    const vonHand = { ...eins, repoDateien: [datei('ideen/suche.md', (eins.repoDateien[0]?.inhalt ?? '').replace('status: done', `status: ${wort}`))] };
+    nichtsZuTun(planen({ ...anwenden(vonHand, planen(vonHand)), entscheidungen: [] }));
+  });
+
+  it('über den Branch: nach der Rücknahme von „geplant“ von Hand auf planned gesetzt ist ein Konflikt', () => {
+    const eins = zweimal(start({ status: 'open' }, { entscheidungen: [entscheidung('suche', 'geplant', null, GEPLANT)] })).danach;
+    const zurueck = anwenden(eins, { ...planen({ ...eins, schreibweg: 'branch', entscheidungen: [] }), upserts: [] });
+    const vonHand = datei('ideen/suche.md', (zurueck.repoDateien[0]?.inhalt ?? '').replace('status: open', 'status: planned'));
+    expect(planen({ ...zurueck, repoDateien: [vonHand], schreibweg: 'branch', entscheidungen: [entscheidung('suche', 'verworfen', 'Doch nicht.', ERLEDIGT)] }).konflikte).toHaveLength(1);
+  });
+
+  it('von Hand gesetztes done bleibt, auch wenn eine frühere Entscheidung zurückgenommen wird', () => {
+    const geplant = entscheidung('suche', 'geplant', null, GEPLANT);
+    const eins = zweimal(start({ status: 'open' }, { entscheidungen: [geplant] })).danach;
+    const alt = eins.repoDateien[0]?.inhalt ?? '';
+    const vonHand = { ...eins, repoDateien: [datei('ideen/suche.md', alt.replace('status: planned', 'status: done'))] };
+    const nach = anwenden(vonHand, planen(vonHand));
+    nichtsZuTun(planen({ ...nach, entscheidungen: [] }));
+    nichtsZuTun(planen({ ...nach, entscheidungen: [entscheidung('suche', 'erledigt', null, ERLEDIGT)] }));
+  });
+});

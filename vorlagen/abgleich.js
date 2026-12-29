@@ -34,8 +34,12 @@
  *   zurückgenommen`, dazu die wieder geltende Entscheidung bzw. Status `open`. Sonst schreibt der Agent Status und Eintrag ins Repo — aber nur, wenn die Datei seit dem
  *   letzten Abgleich unverändert ist (`blob_sha`). Hat ein Mensch sie geändert und steht dort schon der entschiedene Status,
  *   gilt die Änderung und der Eintrag folgt im nächsten Lauf; sonst ist es ein **Konflikt** (E9): nichts wird geschrieben,
- *   `wissen.konflikt` einmal je Stand gemeldet, bis ein Mensch die Datei angleicht. `done` im Repo geht jeder Entscheidung
- *   vor (wie in der Modul-View): sie wird dann nicht mehr geschrieben.
+ *   `wissen.konflikt` einmal je Stand gemeldet, bis ein Mensch die Datei angleicht. `done`, das ein Mensch ins Repo schrieb,
+ *   geht jeder Entscheidung vor (wie in der Modul-View): sie wird dann nicht mehr geschrieben.
+ * - **Erledigt im Cockpit** (COPI-281): schreibt `done` wie jede Entscheidung. Nur dieses `done` (letzter Eintrag im Verlauf:
+ *   `erledigt`) lässt sich im Cockpit zurücknehmen. Gilt dann keine Entscheidung mehr, ist die Idee mit Tickets wieder `planned`,
+ *   ohne `open`: der Stand davor steht nirgends.
+ * - **Ticketstatus** (`ticketstatusAus`, COPI-281): geht nicht durch `planen` und ändert weder Idee noch Repo, siehe Migration 0005.
  * - **Änderung im Repo** ohne offene Entscheidung → nur `wissen.idee` (Status, Titel, Text). Das Cockpit selbst schreibt der
  *   Agent nie, auch keine Entscheidung.
  * - **Ticketschlüssel** erledigter Aufträge (`?von=wissen`) → Frontmatter `tickets` der Datei, rein ergänzend: kein anderes
@@ -126,8 +130,8 @@ const STATUS_NACH_REPO = /** @type {Record<Format, Record<string, string>>} */ (
 });
 
 /** Werte, die eine Entscheidung im Cockpit haben kann (die Optionen im Manifest). */
-const ENTSCHEIDBAR = ['geplant', 'nicht_ausgereift', 'verworfen'];
-const ENTSCHIEDEN_WORT = /** @type {Record<string, string>} */ ({ geplant: 'geplant', nicht_ausgereift: 'nicht ausgereift', verworfen: 'verworfen' });
+const ENTSCHEIDBAR = ['geplant', 'nicht_ausgereift', 'verworfen', 'erledigt'];
+const ENTSCHIEDEN_WORT = /** @type {Record<string, string>} */ ({ geplant: 'geplant', nicht_ausgereift: 'nicht ausgereift', verworfen: 'verworfen', erledigt: 'erledigt' });
 const BEREICHE = ['produkt', 'betrieb', 'vertrieb', 'technik', 'sonstiges'];
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -894,6 +898,35 @@ function ticketsJeIdee(auftraege) {
   return je;
 }
 
+/**
+ * Der Stand der Tickets aus der Sammelabfrage von Jira (volle Antwort). Was Jira nicht kennt oder dem Zugang nicht zeigt, lässt
+ * die Abfrage weg: `status: null`. Meldet sie Teilfehler, ist das nicht zu unterscheiden, dann fehlt es auch hier.
+ * Kein einziges Ticket gilt als Störung: so antwortet Jira einem Zugang ohne Rechte.
+ * @param {unknown} antwort
+ * @param {string[]} gefragt
+ * @returns {{ gefragt: string[], gelesen: { schluessel: string, status: string | null, fertig: boolean }[], gestoert: boolean }}
+ */
+export function ticketstatusAus(antwort, gefragt) {
+  const { statusCode, body } = /** @type {{ statusCode?: unknown, body?: { issues?: unknown, issueErrors?: unknown } | null }} */ (antwort ?? {});
+  const issues = statusCode === 200 && Array.isArray(body?.issues) ? body.issues : [];
+  /** @type {Map<string, { schluessel: string, status: string | null, fertig: boolean }>} */
+  const gelesen = new Map();
+  for (const issue of issues) {
+    const { key, fields } = /** @type {{ key?: unknown, fields?: { status?: { name?: unknown, statusCategory?: { key?: unknown } } } }} */ (issue ?? {});
+    const name = kuerzen(einzeilig(fields?.status?.name), 100);
+    if (typeof key === 'string' && gefragt.includes(key) && name !== '') {
+      gelesen.set(key, { schluessel: key, status: name, fertig: fields?.status?.statusCategory?.key === 'done' });
+    }
+  }
+  if (gelesen.size === 0) return { gefragt, gelesen: [], gestoert: true };
+  if (!Array.isArray(body?.issueErrors) || body.issueErrors.length === 0) {
+    for (const schluessel of gefragt) {
+      if (!gelesen.has(schluessel)) gelesen.set(schluessel, { schluessel, status: null, fertig: false });
+    }
+  }
+  return { gefragt, gelesen: [...gelesen.values()], gestoert: false };
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Rückmeldung: was die Views aus dem Cockpit brauchen
 
@@ -1429,15 +1462,18 @@ export function planen(eingabe) {
     const letzte = letzteEntscheidung(verlauf);
     /** @type {{ ziel: string, eintraege: string[], e: Entscheidung | null, zurueck: boolean, marke: string } | null} */
     let aktion = null;
-    // `erledigt` im Repo geht jeder Entscheidung vor (wie in der Modul-View): nie überschreiben, kein Konflikt.
-    if (ausRepo.status !== 'erledigt') {
+    // `erledigt` von Hand geht jeder Entscheidung vor (wie in der Modul-View): nie überschreiben, kein Konflikt. Der Agent selbst
+    // schreibt nur `done`; `superseded` und `archived` sind immer von Hand.
+    const vomAgenten = letzte?.wert === 'erledigt' && frontmatterLesen(d.inhalt).daten.status === 'done';
+    if (ausRepo.status !== 'erledigt' || vomAgenten) {
       const zurueckEintrag = `- ${jetzt} · Entscheidung zurückgenommen`;
       if (e !== undefined && !(letzte !== null && letzte.am === e.am && letzte.wert === e.wert)) {
         // Ist der zuletzt übernommene Stand jünger als die geltende Entscheidung, wurde er im Cockpit zurückgenommen.
         const zurueck = letzte !== null && letzte.wert !== null && letzte.am > e.am;
         aktion = { ziel: e.wert, eintraege: zurueck ? [zurueckEintrag, verlaufEintrag(e)] : [verlaufEintrag(e)], e, zurueck, marke: `${e.am}|${e.wert}` };
       } else if (e === undefined && letzte !== null && letzte.wert !== null && listeVollstaendig) {
-        aktion = { ziel: 'offen', eintraege: [zurueckEintrag], e: null, zurueck: true, marke: `zurueck|${letzte.am}` };
+        const ziel = letzte.wert === 'erledigt' && ausRepo.tickets ? 'geplant' : 'offen';
+        aktion = { ziel, eintraege: [zurueckEintrag], e: null, zurueck: true, marke: `zurueck|${letzte.am}` };
       }
     }
     const unveraendert = alt !== undefined && alt.blob_sha !== null && alt.blob_sha === ausRepo.blob_sha && alt.geloescht_am === null;
@@ -1590,8 +1626,11 @@ function unberuehrt(alt, neu, verlauf, entschieden) {
  * @param {string | null} verlauf ungekürzt, aus der Datei
  */
 function eigeneEintraege(alt, neu, verlauf) {
-  const letzte = letzteEntscheidung(verlauf);
-  if (letzte === null || neu.status !== (letzte.wert ?? 'offen') || !unberuehrt(alt, neu, alt.verlauf, neu.status)) return false;
+  const [davor, letzte] = [-2, -1].map((i) => entscheidungsEintraege(verlauf).at(i));
+  if (letzte === undefined) return false;
+  // Nach einer Rücknahme steht die Idee auf `offen`, nach der von `erledigt` auch auf `geplant`.
+  const erlaubt = letzte.wert !== null ? [letzte.wert] : davor?.wert === 'erledigt' ? ['offen', 'geplant'] : ['offen'];
+  if (!erlaubt.includes(neu.status) || !unberuehrt(alt, neu, alt.verlauf, neu.status)) return false;
   const zeilen = (verlauf ?? '').trimEnd().split('\n');
   for (let i = zeilen.length - 1; i >= 0; i -= 1) {
     const zeile = zeilen[i] ?? '';

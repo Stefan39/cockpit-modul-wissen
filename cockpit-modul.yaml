@@ -9,7 +9,7 @@
 manifest: 1
 kennung: wissen
 name: Wissen
-version: 0.5.0
+version: 0.6.0
 lizenz: Apache-2.0
 herausgeber: "Stefan Jacomeit"
 quelle: "git+https://github.com/Stefan39/cockpit-modul-wissen.git"
@@ -40,14 +40,14 @@ rechte:
     beschreibung: Darf im Cockpit neue Ideen erfassen.
   - kennung: ideen_entscheiden
     name: Über Ideen entscheiden
-    beschreibung: Darf Ideen planen, als nicht ausgereift zurückgeben oder verwerfen und Entscheidungen zurücknehmen.
+    beschreibung: Darf Ideen planen, als nicht ausgereift zurückgeben, verwerfen oder für erledigt erklären und Entscheidungen zurücknehmen.
   - kennung: ticket_erzeugen
     name: Ticket erzeugen
     beschreibung: Darf an einer geplanten Idee ein Ticket beim Modul Tickets beauftragen und den Auftrag zurückziehen.
 agenten:
   - kennung: wissen-sync
     name: Wissen-Abgleich
-    zweck: Gleicht die Ideen im Git-Repo mit dem Fachschema wissen ab, übernimmt Erfassungen und schreibt Entscheidungen und Ticketschlüssel zurück.
+    zweck: Gleicht die Ideen im Git-Repo mit dem Fachschema wissen ab, übernimmt Erfassungen, schreibt Entscheidungen und Ticketschlüssel zurück und prüft auf Wunsch den Status der Tickets in Jira.
     # Der Installer legt die Rolle `wissen_agent` an und führt `sql/rechte.sql` aus.
     datenbank: true
     vorlagen:
@@ -65,6 +65,9 @@ ereignisse:
     schwere: stoerung
   - kennung: speichern-haengt
     name: Ideen konnten nicht gespeichert werden
+    schwere: stoerung
+  - kennung: tickets-gestoert
+    name: Ticketstatus nicht abrufbar
     schwere: stoerung
 ansicht:
   kennung: wissen
@@ -87,9 +90,9 @@ ansicht:
   filter: [stand, bereich]
   rollen: [betriebs_admin, betrieb_mitarbeiter]
   eingriffe: [erfassen, entscheiden, beauftragen]
-  fach: { schema: wissen, mindestens: 4 }
+  fach: { schema: wissen, mindestens: 5 }
   agent: wissen-sync
-  statuswoerter: { rot: "Offen", gelb: "Nicht ausgereift", gruen: "Entschieden" }
+  statuswoerter: { rot: "Offen", gelb: "Rückfrage", gruen: "Entschieden" }
   erfassen:
     titel: "Neue Idee"
     knopf: "Idee erfassen"
@@ -100,11 +103,12 @@ ansicht:
       - { name: bereich, label: "Bereich", typ: auswahl, werte: [Produkt, Betrieb, Vertrieb, Technik, Sonstiges] }
   entscheidung:
     titel: "Entscheidung"
-    hinweis: "„Planen“ nimmt die Idee auf, „Nicht ausgereift“ gibt sie dem Ersteller zum Überarbeiten im Repo zurück (danach wird neu entschieden), „Verwerfen“ beendet sie. Begründungen stehen im Verlauf. Ist die Idee im Repo erledigt, wirkt keine Entscheidung. Die Liste zieht in rund 5 Minuten nach."
+    hinweis: "„Nicht ausgereift“ gibt die Idee zum Überarbeiten im Repo zurück, danach wird neu entschieden. „Umgesetzt?“: alle Tickets sind fertig, also „Erledigt“ wählen oder geplant lassen. Ist die Idee im Repo von Hand erledigt, wirkt keine Entscheidung. Die Liste zieht in rund 5 Minuten nach."
     aufgabe: true
     recht: ideen_entscheiden
     optionen:
-      - { wert: geplant, label: "Planen", kurz: "Geplant", primaer: true, wenn: [offen, nicht_ausgereift] }
+      - { wert: geplant, label: "Planen oder geplant lassen", kurz: "Geplant", primaer: true, wenn: [offen, nicht_ausgereift, geplant] }
+      - { wert: erledigt, label: "Erledigt – ist umgesetzt", kurz: "Erledigt", wenn: [offen, nicht_ausgereift, geplant] }
       - { wert: nicht_ausgereift, label: "Nicht ausgereift – zur Überarbeitung", kurz: "Nicht ausgereift", wenn: [offen, nicht_ausgereift], begruendung: pflicht }
       - { wert: verworfen, label: "Verwerfen", kurz: "Verworfen", wenn: [offen, nicht_ausgereift], begruendung: pflicht }
   auftraege:
@@ -113,7 +117,7 @@ ansicht:
       label: "Ticket erzeugen"
       hinweis: "Das Modul Tickets legt das Ticket an, meist innerhalb weniger Minuten. Danach steht der Link hier. Stehen unter ‚Tickets im Repo‘ schon welche, brauchen Sie kein neues."
       recht: ticket_erzeugen
-      wenn: { spalte: stand, werte: [Geplant] }
+      wenn: { spalte: stand, werte: [Geplant, "Umgesetzt?"] }
       titel: titel
       beschreibung: beschreibung
       domains_aus: ticketsystem

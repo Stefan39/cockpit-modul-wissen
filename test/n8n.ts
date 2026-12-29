@@ -51,6 +51,7 @@ interface Knoten {
   readonly executeOnce?: boolean;
   readonly alwaysOutputData?: boolean;
   readonly onError?: string;
+  readonly disabled?: boolean;
 }
 
 export interface Workflow {
@@ -140,6 +141,8 @@ export async function ausfuehren(workflow: Workflow, umgebung: Umgebung): Promis
     const typ = k.type.replace('n8n-nodes-base.', '');
     const erste = eingabe[0];
     if (erste === undefined) return [[]];
+    // Ein abgeschalteter Knoten reicht seine Eingabe durch.
+    if (k.disabled === true) return [alle.map((item) => kind(item, k.name, item.json))];
     if (typ === 'scheduleTrigger') return [[kind(erste, k.name, {})]];
     if (typ === 'set') {
       const felder = (k.parameters.assignments as { assignments: { name: string; value: string }[] }).assignments;

@@ -13,7 +13,7 @@ export const KERN_VERSION = (JSON.parse(readFileSync('node_modules/@stefan39/coc
 
 /** Leert die Fachtabellen (nur in der Testdatenbank; die Löschsperre gilt für DELETE, nicht für TRUNCATE). */
 export async function ideenLeeren(pool: pg.Pool): Promise<void> {
-  await pool.query('TRUNCATE wissen.idee, wissen.meldung');
+  await pool.query('TRUNCATE wissen.idee, wissen.meldung, wissen.ticket');
 }
 
 export interface IdeeWunsch {
@@ -54,6 +54,15 @@ export async function idee(pool: pg.Pool, id: string, wunsch: IdeeWunsch = {}): 
       wunsch.ticketUrl ?? null,
       wunsch.tickets ?? null,
     ],
+  );
+}
+
+/** Ein Ticket, wie der Agent es zuletzt in Jira sah. `status: null` = Jira kennt es nicht. */
+export async function ticket(pool: pg.Pool, schluessel: string, status: string | null, fertigVor?: string): Promise<void> {
+  await pool.query(
+    `INSERT INTO wissen.ticket (schluessel, status, fertig, fertig_seit, geprueft_am) VALUES ($1, $2, $3::text IS NOT NULL, now() - $3::interval, now())
+     ON CONFLICT (schluessel) DO UPDATE SET status = EXCLUDED.status, fertig = EXCLUDED.fertig, fertig_seit = EXCLUDED.fertig_seit`,
+    [schluessel, status, fertigVor ?? null],
   );
 }
 

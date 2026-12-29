@@ -4,4 +4,4 @@
 --
 -- Kein DELETE (die Tabellen lehnen es ohnehin ab), kein CREATE, nichts außerhalb des Schemas.
 GRANT USAGE ON SCHEMA wissen TO wissen_agent;
-GRANT SELECT, INSERT, UPDATE ON wissen.idee, wissen.meldung TO wissen_agent;
+GRANT SELECT, INSERT, UPDATE ON wissen.idee, wissen.meldung, wissen.ticket TO wissen_agent;

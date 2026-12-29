@@ -50,6 +50,8 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
   let fehlerform: Fehlerform | undefined;
   /** Antwort des Cockpits auf `POST /intern/ereignis`. */
   let ereignisAntwort: (anfrage: Anfrage) => Antwort;
+  /** Antwort von Jira auf die Sammelabfrage. */
+  let jira: (anfrage: Anfrage) => Antwort;
   let sqlFehler: ((query: string, parameter: unknown[]) => boolean) | undefined;
 
   function http(anfrage: Anfrage): Promise<Antwort> {
@@ -66,6 +68,7 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
         // Der Commit ist im Repo, die Antwort kommt nicht an.
         return antwortVerloren ? antwort({}, 502) : geschrieben;
       }
+      if (anfrage.url.hostname === 'api.atlassian.com') return jira(anfrage);
       if (pfad === '/intern/vorgaenge/erfassungen') return antwort({ erfassungen });
       if (pfad === '/intern/vorgaenge/entscheidungen') return entscheidungen();
       if (pfad === '/intern/vorgaenge/auftraege') return auftraege();
@@ -103,6 +106,7 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
     wirftGanz = undefined;
     fehlerform = undefined;
     sqlFehler = undefined;
+    jira = () => antwort({}, 500);
     ereignisAntwort = () => antwort({ id: '1' }, 201);
     auftraege = () =>
       antwort({ auftraege: [{ id: '7', vorgang_id: 'suche', faehigkeit: 'ticket', schluessel: 'ABC-7', url: 'https://beispiel.atlassian.net/browse/ABC-7', erledigt_am: '2026-12-24T09:00:00.000Z' }] });
@@ -906,6 +910,166 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage wissen-sync', () => {
       await expect(lauf(mitEinstellungen(werte as Record<string, string>))).rejects.toThrow(meldung);
       expect(anfragen.filter((a) => a.methode === 'POST')).toEqual([]);
       expect(await zeile()).toMatchObject({ entscheidung: null });
+    });
+  });
+
+  describe('Ticketstatus aus Jira', () => {
+    const CLOUD = '11111111-2222-3333-4444-555555555555';
+    const mitJira = mitEinstellungen({ jiraCloudId: CLOUD });
+    delete (mitJira.nodes.find((k) => k.name === 'Tickets in Jira lesen') as { disabled?: boolean } | undefined)?.disabled;
+
+    /** Was Jira je Schlüssel kennt; was fehlt, lässt die Sammelabfrage weg. */
+    let bestand: Record<string, [name: string, kategorie: string]>;
+    const inJira = (): Anfrage[] => anfragen.filter((a) => a.url.hostname === 'api.atlassian.com');
+    const tickets = async (): Promise<unknown[]> => (await pool.query('SELECT schluessel, status, fertig, fertig_seit IS NOT NULL AS seit FROM wissen.ticket ORDER BY schluessel')).rows;
+    const stand = async (): Promise<unknown> => (await pool.query<{ stand: string }>("SELECT stand FROM wissen.v_modul_wissen_idee WHERE id = 'suche'")).rows[0]?.stand;
+    const meldungen = async (): Promise<number> => (await pool.query("SELECT 1 FROM wissen.meldung WHERE schluessel LIKE 'tickets-gestoert:%'")).rowCount ?? 0;
+
+    beforeEach(() => {
+      auftraege = () => antwort({ auftraege: [] });
+      dateien = new Map([['ideen/suche.md', '---\ntitle: Suche\nstatus: planned\ntickets: [ABC-1, ABC-2]\n---\n\nText.\n']]);
+      bestand = { 'ABC-1': ['Fertig', 'done'], 'ABC-2': ['In Arbeit', 'indeterminate'] };
+      jira = (anfrage) => {
+        const { issueIdsOrKeys } = JSON.parse(anfrage.rumpf ?? '{}') as { issueIdsOrKeys: string[] };
+        const issues = issueIdsOrKeys.flatMap((key) => {
+          const t = bestand[key];
+          return t === undefined ? [] : [{ key, fields: { status: { name: t[0], statusCategory: { key: t[1] } } } }];
+        });
+        return antwort({ issues, issueErrors: [] });
+      };
+    });
+
+    it('ab Werk aus: keine Anfrage, kein Ticket', async () => {
+      await lauf();
+      expect([inJira(), await tickets(), await stand()]).toEqual([[], [], 'Geplant']);
+    });
+
+    it('eine Anfrage für alle Tickets; ist das letzte fertig, fragt das Cockpit „Umgesetzt?“, ohne die Idee zu ändern', async () => {
+      await lauf(mitJira);
+      expect(inJira().map((a) => [a.methode, a.url.href, a.zugang, JSON.parse(a.rumpf ?? '') as unknown])).toEqual([
+        ['POST', `https://api.atlassian.com/ex/jira/${CLOUD}/rest/api/3/issue/bulkfetch`, 'Jira wissen-sync', { issueIdsOrKeys: ['ABC-1', 'ABC-2'], fields: ['status'] }],
+      ]);
+      expect(await tickets()).toEqual([
+        { schluessel: 'ABC-1', status: 'Fertig', fertig: true, seit: true },
+        { schluessel: 'ABC-2', status: 'In Arbeit', fertig: false, seit: false },
+      ]);
+      const idee = async (): Promise<unknown> => (await pool.query('SELECT * FROM wissen.idee')).rows;
+      const vorher = await idee();
+      expect(await stand()).toBe('Geplant');
+      bestand['ABC-2'] = ['Fertig', 'done'];
+      await lauf(mitJira);
+      expect(await stand()).toBe('Umgesetzt?');
+      expect(await idee()).toEqual(vorher);
+      expect(gesendet('/repos/').filter((a) => a.methode === 'POST')).toEqual([]);
+    });
+
+    it('„fertig seit“ bleibt über weitere Läufe und Lücken; wieder geöffnet und erneut fertig zählt neu', async () => {
+      const seit = async (): Promise<number> => (await pool.query<{ t: Date | null }>("SELECT fertig_seit AS t FROM wissen.ticket WHERE schluessel = 'ABC-1'")).rows[0]?.t?.getTime() ?? 0;
+      const offen = bestand['ABC-2'] ?? ['', ''];
+      await lauf(mitJira);
+      const erst = await seit();
+      await lauf(mitJira);
+      expect(await seit()).toBe(erst);
+      bestand = { 'ABC-2': offen };
+      await lauf(mitJira);
+      expect((await tickets())[0]).toEqual({ schluessel: 'ABC-1', status: null, fertig: false, seit: true });
+      bestand = { 'ABC-1': ['Fertig', 'done'], 'ABC-2': offen };
+      await lauf(mitJira);
+      expect(await seit()).toBe(erst);
+      bestand['ABC-1'] = ['In Arbeit', 'indeterminate'];
+      await lauf(mitJira);
+      expect(await seit()).toBe(0);
+      bestand['ABC-1'] = ['Fertig', 'done'];
+      await lauf(mitJira);
+      expect(await seit()).toBeGreaterThan(erst);
+    });
+
+    it.each<[string, () => Antwort]>([
+      ['HTTP 401', () => antwort({}, 401)],
+      ['HTTP 500', () => antwort({}, 500)],
+      ['ohne Liste', () => antwort({ fehler: 'x' })],
+      ['kein einziges Ticket, Zugang ohne Rechte', () => antwort({ issues: [], issueErrors: [] })],
+      ['keine Verbindung', () => { throw new Error('getaddrinfo'); }],
+    ])('Jira gestört (%s): der letzte Stand bleibt, der Lauf ist grün, gemeldet wird einmal nach 24 Stunden', async (_, gestoert) => {
+      await lauf(mitJira);
+      const vorher = await tickets();
+      const heil = jira;
+      jira = gestoert;
+      await lauf(mitJira);
+      expect([await tickets(), await meldungen()]).toEqual([vorher, 0]);
+      await pool.query("UPDATE wissen.ticket SET gestoert_seit = gestoert_seit - interval '25 hours'");
+      await lauf(mitJira);
+      await lauf(mitJira);
+      expect([await tickets(), await meldungen()]).toEqual([vorher, 1]);
+      expect(gesendet('/intern/ereignis').map((a) => (JSON.parse(a.rumpf ?? '') as { schluessel: string }).schluessel)).toEqual(['wissen.tickets-gestoert']);
+      jira = heil;
+      await lauf(mitJira);
+      expect(await meldungen()).toBe(1);
+    });
+
+    it('von Anfang an gestört: auch das meldet das Cockpit nach 24 Stunden', async () => {
+      jira = () => antwort({}, 401);
+      await lauf(mitJira);
+      expect(await tickets()).toEqual(['ABC-1', 'ABC-2'].map((schluessel) => ({ schluessel, status: null, fertig: false, seit: false })));
+      expect((await pool.query('SELECT tickets FROM wissen.v_modul_wissen_idee')).rows).toEqual([{ tickets: 'ABC-1, ABC-2' }]);
+      await pool.query("UPDATE wissen.ticket SET gestoert_seit = gestoert_seit - interval '25 hours'");
+      await lauf(mitJira);
+      expect(await meldungen()).toBe(1);
+    });
+
+    it('gezählt wird ab der ersten Störung, nicht ab der letzten Antwort; eine Antwort beendet sie für alle Tickets', async () => {
+      const heil = jira;
+      const gestoert = (): Antwort => antwort({}, 503);
+      await lauf(mitJira);
+      await pool.query("UPDATE wissen.ticket SET geprueft_am = now() - interval '3 days', angelegt_am = now() - interval '3 days'");
+      jira = gestoert;
+      await lauf(mitJira);
+      expect(await meldungen()).toBe(0);
+      // Ein Ticket, nach dem niemand mehr fragt, trägt die alte Störung nicht weiter.
+      await pool.query("INSERT INTO wissen.ticket (schluessel, gestoert_seit) VALUES ('ABC-9', now() - interval '3 days')");
+      jira = heil;
+      await lauf(mitJira);
+      expect((await pool.query('SELECT 1 FROM wissen.ticket WHERE gestoert_seit IS NOT NULL')).rowCount).toBe(0);
+    });
+
+    it('Teilfehler von Jira (issueErrors): was fehlt, behält seinen Stand', async () => {
+      await lauf(mitJira);
+      const vorher = await tickets();
+      jira = () => antwort({ issues: [{ key: 'ABC-2', fields: { status: { name: 'In Arbeit', statusCategory: { key: 'indeterminate' } } } }], issueErrors: [{ id: '10001', errorMessage: 'x' }] });
+      await lauf(mitJira);
+      expect(await tickets()).toEqual(vorher);
+    });
+
+    it('fragt nicht nach Tickets erledigter, verworfener und gelöschter Ideen', async () => {
+      dateien.set('ideen/fertig.md', '---\ntitle: Fertig\nstatus: done\ntickets: [ABC-3]\n---\n');
+      dateien.set('ideen/weg.md', '---\ntitle: Weg\nstatus: dropped\ntickets: [ABC-4]\n---\n');
+      dateien.set('ideen/geloescht.md', '---\ntitle: Gelöscht\nstatus: planned\ntickets: [ABC-5]\n---\n');
+      await lauf();
+      dateien.delete('ideen/geloescht.md');
+      await lauf(mitJira);
+      expect(JSON.parse(inJira()[0]?.rumpf ?? '')).toMatchObject({ issueIdsOrKeys: ['ABC-1', 'ABC-2'] });
+    });
+
+    it('im Cockpit geplant, im Repo verworfen: die Idee gilt als geplant, also fragt es weiter', async () => {
+      await lauf();
+      await pool.query("UPDATE wissen.idee SET entscheidung = 'geplant', entschieden_am = now(), status = 'verworfen'");
+      expect((await pool.query<{ schluessel: string[] }>(readFileSync('vorlagen/sql/tickets-lesen.sql', 'utf8'))).rows[0]?.schluessel).toEqual(['ABC-1', 'ABC-2']);
+    });
+
+    it('ohne Tickets keine Anfrage', async () => {
+      dateien = new Map([['ideen/suche.md', '---\ntitle: Suche\nstatus: planned\n---\n']]);
+      await lauf(mitJira);
+      expect(inJira()).toEqual([]);
+    });
+
+    it('eine ungültige Cloud-ID bricht mit klarer Meldung ab, der übrige Abgleich ist gelaufen', async () => {
+      await expect(lauf(mitEinstellungen({ jiraCloudId: 'x/../y' }))).rejects.toThrow(/Einstellung „jiraCloudId“/);
+      expect([inJira(), await stand()]).toEqual([[], 'Geplant']);
+    });
+
+    it('Cloud-ID gesetzt, Knoten noch abgeschaltet: wie eine Störung', async () => {
+      await lauf(mitEinstellungen({ jiraCloudId: CLOUD }));
+      expect([inJira(), await stand()]).toEqual([[], 'Geplant']);
     });
   });
 });

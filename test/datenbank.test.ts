@@ -10,10 +10,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Rolle, Zugang } from '@stefan39/cockpit/auth/berechtigung';
 import type { SitzungLesen } from '@stefan39/cockpit/auth/zwei-faktor-tor';
 import { cliAusfuehren } from '@stefan39/cockpit/cli/befehle';
+import { viewZugangErstellen } from '@stefan39/cockpit/module/view-zugang';
+import { posteingangLesen } from '@stefan39/cockpit/posteingang/lesen';
 import { buildApp } from '@stefan39/cockpit/server/app';
 import { testDatenbankUrl } from '@stefan39/cockpit/testen/testdatenbank';
-import { seite } from './cockpit.js';
-import { DEMO_DATEI, idee, ideenLeeren, KONTO, kontoAnlegen } from './hilfen.js';
+import { ADMIN, seite } from './cockpit.js';
+import { DEMO_DATEI, entscheiden, idee, ideenLeeren, KONTO, kontoAnlegen, ticket, zuruecknehmen } from './hilfen.js';
 import { instanzAnlegen, type Instanz } from './instanz.js';
 import { paketLesen } from './paket.js';
 
@@ -215,6 +217,98 @@ describe.skipIf(!testDatenbankUrl)('Modul „Wissen“ (echte Datenbank)', () =>
     });
   });
 
+  describe('„Umgesetzt?“: alle Tickets einer geplanten Idee sind fertig', () => {
+    const stand = async (id = 'a'): Promise<string | undefined> => (await zeilen()).find((zeile) => zeile.id === id)?.stand;
+
+    it('gelb, als Aufgabe, und die Detailseite zeigt den Status je Ticket', async () => {
+      await idee(pool, 'a', { status: 'geplant', tickets: 'ABC-1, ABC-2', vor: '3 days' });
+      expect(await stand()).toBe('Geplant');
+      await ticket(pool, 'ABC-1', 'Fertig', '2 hours');
+      await ticket(pool, 'ABC-2', 'In Arbeit');
+      expect(await stand()).toBe('Geplant');
+      await ticket(pool, 'ABC-2', 'Doppelt', '1 hour');
+      expect(await zeilen()).toEqual([{ id: 'a', status: 'gelb', stand: 'Umgesetzt?' }]);
+      const gelesen = await pool.query("SELECT tickets, now() - aktualisiert_am BETWEEN interval '59 minutes' AND interval '61 minutes' AS seit_dem_letzten FROM wissen.v_modul_wissen_idee");
+      expect(gelesen.rows).toEqual([{ tickets: 'ABC-1 (Fertig), ABC-2 (Doppelt)', seit_dem_letzten: true }]);
+      expect((await seite(instanz, '/module/wissen/a')).html).toContain('ABC-1 (Fertig), ABC-2 (Doppelt)');
+    });
+
+    it('ein unbekanntes, noch nie geprüftes oder abgeschnittenes Ticket gilt nicht als fertig', async () => {
+      await ticket(pool, 'ABC-1', 'Fertig', '1 hour');
+      await ticket(pool, 'ABC-2', null);
+      await idee(pool, 'a', { status: 'geplant', tickets: 'ABC-1, ABC-2' });
+      await idee(pool, 'b', { status: 'geplant', tickets: 'ABC-1, ABC-3' });
+      await idee(pool, 'c', { status: 'geplant', tickets: 'ABC-1, …' });
+      await idee(pool, 'd', { status: 'geplant' });
+      expect((await zeilen()).map((zeile) => zeile.stand)).toEqual(['Geplant', 'Geplant', 'Geplant', 'Geplant']);
+      expect((await pool.query<{ tickets: string | null }>('SELECT tickets FROM wissen.v_modul_wissen_idee ORDER BY id')).rows.map((zeile) => zeile.tickets)).toEqual([
+        'ABC-1 (Fertig), ABC-2 (unbekannt)',
+        'ABC-1 (Fertig), ABC-3',
+        'ABC-1 (Fertig), …',
+        null,
+      ]);
+    });
+
+    it('„geplant lassen“ gilt, bis ein weiteres Ticket fertig wird', async () => {
+      await ticket(pool, 'ABC-1', 'Fertig', '2 hours');
+      await idee(pool, 'a', { status: 'geplant', tickets: 'ABC-1', entscheidung: 'geplant', entschiedenVor: '1 hour' });
+      expect(await stand()).toBe('Geplant');
+      await pool.query("UPDATE wissen.idee SET tickets = 'ABC-1, ABC-2'");
+      expect(await stand()).toBe('Geplant');
+      await ticket(pool, 'ABC-2', 'Fertig', '1 minute');
+      expect(await stand()).toBe('Umgesetzt?');
+    });
+
+    it('fragt nur bei geplanten Ideen', async () => {
+      await ticket(pool, 'ABC-1', 'Fertig', '1 hour');
+      const tickets = 'ABC-1';
+      await idee(pool, 'a', { tickets });
+      await idee(pool, 'b', { tickets, status: 'nicht_ausgereift' });
+      await idee(pool, 'c', { tickets, status: 'verworfen' });
+      await idee(pool, 'd', { tickets, status: 'erledigt', entscheidung: 'geplant', entschiedenVor: '2 hours' });
+      await idee(pool, 'e', { tickets, status: 'geplant', entscheidung: 'erledigt', entschiedenVor: '2 hours' });
+      await idee(pool, 'f', { tickets, status: 'offen', entscheidung: 'geplant', entschiedenVor: '2 hours' });
+      expect((await zeilen()).map((zeile) => zeile.stand)).toEqual(['Offen', 'Nicht ausgereift', 'Verworfen', 'Erledigt', 'Erledigt', 'Umgesetzt?']);
+      // Liste und Widget tragen dieselbe Regel, je für sich.
+      expect((await widget())[0]?.wert).toBe(2);
+    });
+
+    it('zählt im Widget mit; gewartet wird, seit das letzte Ticket fertig ist', async () => {
+      await ticket(pool, 'ABC-1', 'Fertig', '1 hour');
+      await idee(pool, 'a', { status: 'geplant', tickets: 'ABC-1', vor: '400 days' });
+      const [zeile] = await widget();
+      const seit = (await pool.query<{ tag: string }>("SELECT to_char((now() - interval '1 hour') AT TIME ZONE 'Europe/Berlin', 'DD.MM.YYYY') AS tag")).rows[0]?.tag;
+      expect([zeile?.wert, zeile?.hinweis]).toEqual([1, `Älteste wartet seit ${seit ?? ''}`]);
+    });
+
+    it('unter „Freigaben“: da, nach der Entscheidung weg, nach dem Zurücknehmen und nach einem weiteren Ticket wieder da', async () => {
+      await ticket(pool, 'ABC-1', 'Fertig', '1 hour');
+      await idee(pool, 'a', { titel: 'Wartet auf Antwort', status: 'geplant', tickets: 'ABC-1', vor: '2 hours' });
+      const aufgabe = async (): Promise<boolean> => {
+        const posteingang = await posteingangLesen(pool, viewZugangErstellen({ kern: pool, leser: instanz.leser }), ADMIN, new Date());
+        return JSON.stringify(posteingang).includes('Wartet auf Antwort');
+      };
+      expect(await aufgabe()).toBe(true);
+      await entscheiden(pool, 'a', 'geplant');
+      expect(await aufgabe()).toBe(false);
+      await zuruecknehmen(pool, 'a');
+      expect(await aufgabe()).toBe(true);
+      await entscheiden(pool, 'a', 'geplant');
+      // Der Agent hat die Entscheidung übertragen, danach wird ein weiteres Ticket fertig.
+      await pool.query("UPDATE wissen.idee SET entscheidung = 'geplant', entschieden_am = now(), tickets = 'ABC-1, ABC-2'");
+      expect(await aufgabe()).toBe(false);
+      await pool.query("INSERT INTO wissen.ticket (schluessel, status, fertig, fertig_seit, geprueft_am) VALUES ('ABC-2', 'Fertig', true, now(), now())");
+      expect(await aufgabe()).toBe(true);
+    });
+
+    it('Tickets werden nie gelöscht; fertig nur mit Zeitpunkt', async () => {
+      await ticket(pool, 'ABC-1', 'Fertig', '1 hour');
+      await expect(pool.query('DELETE FROM wissen.ticket')).rejects.toThrow(/nie_loeschen/);
+      await expect(pool.query("INSERT INTO wissen.ticket (schluessel, fertig) VALUES ('ABC-2', true)")).rejects.toThrow(/ticket_fertig_mit_zeitpunkt/);
+      await expect(pool.query("INSERT INTO wissen.ticket (schluessel) VALUES ('abc')")).rejects.toThrow(/ticket_schluessel_form/);
+    });
+  });
+
   describe('Löschsperre und Regeln', () => {
     it('Ideen und Buchführung werden nie gelöscht, nur markiert', async () => {
       await idee(pool, 'a-offen');
@@ -239,7 +333,7 @@ describe.skipIf(!testDatenbankUrl)('Modul „Wissen“ (echte Datenbank)', () =>
       await idee(pool, 'a');
       await expect(pool.query("UPDATE wissen.idee SET entscheidung = 'geplant'")).rejects.toThrow(/idee_entscheidung_vollstaendig/);
       await expect(pool.query('UPDATE wissen.idee SET entschieden_am = now()')).rejects.toThrow(/idee_entscheidung_vollstaendig/);
-      await expect(pool.query("UPDATE wissen.idee SET entscheidung = 'erledigt', entschieden_am = now()")).rejects.toThrow(/idee_entscheidung_bekannt/);
+      await expect(pool.query("UPDATE wissen.idee SET entscheidung = 'quatsch', entschieden_am = now()")).rejects.toThrow(/idee_entscheidung_bekannt/);
       await expect(pool.query("UPDATE wissen.idee SET ticket_url = 'http://beispiel.atlassian.net/x'")).rejects.toThrow(/idee_ticket_url_form/);
       await expect(pool.query("UPDATE wissen.idee SET ticket_url = 'https://' || repeat('x', 2000)")).rejects.toThrow(/idee_ticket_url_form/);
     });
@@ -279,12 +373,13 @@ describe.skipIf(!testDatenbankUrl)('Modul „Wissen“ (echte Datenbank)', () =>
       expect(html).toContain('Idee erfassen');
     });
 
-    it('die Detailseite zeigt Stand, Beschreibung und die Entscheidungskarte mit drei Optionen', async () => {
+    it('die Detailseite zeigt Stand, Beschreibung und die Entscheidungskarte mit vier Optionen', async () => {
       const { status, html } = await seiteAls('betriebs_admin', '/module/wissen/a-offen');
       expect(status).toBe(200);
       expect(html).toContain('Nicht ausgereift – zur Überarbeitung');
       expect(html).toContain('Verwerfen');
       expect(html).toContain('Planen');
+      expect(html).toContain('Erledigt – ist umgesetzt');
       expect(html).not.toContain('<script>x</script>');
     });
 
@@ -336,7 +431,7 @@ describe.skipIf(!testDatenbankUrl)('Modul „Wissen“ (echte Datenbank)', () =>
       const stände = (await zeilen()).map((zeile) => zeile.stand);
       expect(stände.length).toBeGreaterThanOrEqual(5);
       expect((await pool.query('SELECT 1 FROM wissen.v_modul_wissen_idee WHERE tickets IS NOT NULL')).rowCount).toBeGreaterThan(0);
-      expect(new Set(stände)).toEqual(new Set(['Offen', 'Nicht ausgereift', 'Geplant', 'Verworfen', 'Erledigt']));
+      expect(new Set(stände)).toEqual(new Set(['Offen', 'Nicht ausgereift', 'Geplant', 'Umgesetzt?', 'Verworfen', 'Erledigt']));
     });
   });
 });

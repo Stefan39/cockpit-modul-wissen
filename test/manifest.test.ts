@@ -30,7 +30,7 @@ describe('Manifest cockpit-modul.yaml', () => {
     const manifest = geprueft();
     expect(satisfies(KERN_VERSION, manifest.kern)).toBe(true);
     expect(manifest.kern).toBe('>=2.10.0');
-    expect(manifest.version).toBe('0.5.0');
+    expect(manifest.version).toBe('0.6.0');
     expect(manifest.version).toBe(PAKET.version);
     expect(manifest.lizenz).toBe(PAKET.license);
   });
@@ -42,7 +42,7 @@ describe('Manifest cockpit-modul.yaml', () => {
     const ansicht = manifest.ansicht;
     expect(ansicht?.ansicht).toBe('liste-detail');
     expect(ansicht?.eingriffe).toEqual(['erfassen', 'entscheiden', 'beauftragen']);
-    expect(ansicht?.fach).toEqual({ schema: 'wissen', mindestens: 4 });
+    expect(ansicht?.fach).toEqual({ schema: 'wissen', mindestens: 5 });
     expect(ansicht?.rollen).toEqual(['betriebs_admin', 'betrieb_mitarbeiter']);
     expect(manifest.agenten.map((agent) => [agent.kennung, agent.datenbank])).toEqual([['wissen-sync', true]]);
     expect(manifest.quelle).toBe('git+https://github.com/Stefan39/cockpit-modul-wissen.git');
@@ -66,7 +66,7 @@ describe('Manifest cockpit-modul.yaml', () => {
       an: 'tickets.ticket',
       label: 'Ticket erzeugen',
       recht: 'ticket_erzeugen',
-      wenn: { spalte: 'stand', werte: ['Geplant'] },
+      wenn: { spalte: 'stand', werte: ['Geplant', 'Umgesetzt?'] },
       titel: 'titel',
       beschreibung: 'beschreibung',
       domains_aus: 'ticketsystem',
@@ -76,6 +76,7 @@ describe('Manifest cockpit-modul.yaml', () => {
     expect(geprueft().ansicht?.spalten.find((spalte) => spalte.name === 'tickets')).toEqual({ name: 'tickets', label: 'Tickets im Repo' });
     // Genau das Wort, das die View in `stand` liefert.
     expect(readFileSync(VIEW_DATEIEN[0], 'utf8')).toContain("WHEN 'geplant' THEN 'Geplant'");
+    expect(readFileSync(VIEW_DATEIEN[0], 'utf8')).toContain("WHEN 'umgesetzt' THEN 'Umgesetzt?'");
   });
 
   it('filtert nach Stand und Bereich; die Domain des Ticketlinks kommt aus der Einstellung', () => {
@@ -95,18 +96,20 @@ describe('Manifest cockpit-modul.yaml', () => {
   it('verlangt eine Begründung genau bei „nicht ausgereift“ und „verworfen“ (F3)', () => {
     const optionen = geprueft().ansicht?.entscheidung?.optionen ?? [];
     expect(optionen.map((option) => [option.wert, option.begruendung ?? null, option.wenn])).toEqual([
-      ['geplant', null, ['offen', 'nicht_ausgereift']],
+      ['geplant', null, ['offen', 'nicht_ausgereift', 'geplant']],
+      ['erledigt', null, ['offen', 'nicht_ausgereift', 'geplant']],
       ['nicht_ausgereift', 'pflicht', ['offen', 'nicht_ausgereift']],
       ['verworfen', 'pflicht', ['offen', 'nicht_ausgereift']],
     ]);
   });
 
-  it('meldet die vier Ereignisarten mit ihrer Schwere', () => {
+  it('meldet die fünf Ereignisarten mit ihrer Schwere', () => {
     expect(geprueft().ereignisse.map((ereignis) => [ereignis.kennung, ereignis.schwere, ereignis.recht ?? null])).toEqual([
       ['idee-neu', 'achtung', 'ideen_entscheiden'],
       ['idee-zurueck', 'achtung', null],
       ['konflikt', 'stoerung', null],
       ['speichern-haengt', 'stoerung', null],
+      ['tickets-gestoert', 'stoerung', null],
     ]);
   });
 
